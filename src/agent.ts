@@ -8,6 +8,8 @@ import {
   type OpponentObservation
 } from "./strategy";
 
+interface ArenaEnv { ACTUAL_AGENT_API_KEY?: string; AGENT_ID?: string; }
+
 interface AgentState {
   phase: "unconfigured" | "idle" | "observing" | "acting" | "error";
   lastWakeAt?: number;
@@ -19,8 +21,8 @@ interface AgentState {
 
 export class CielAgent {
   private state: DurableObjectState;
-  private env: InferenceEnv & GeminiEnv;
-  constructor(state: DurableObjectState, env: InferenceEnv & GeminiEnv) { this.state = state; this.env = env; }
+  private env: InferenceEnv & GeminiEnv & ArenaEnv;
+  constructor(state: DurableObjectState, env: InferenceEnv & GeminiEnv & ArenaEnv) { this.state = state; this.env = env; }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -101,16 +103,16 @@ export class CielAgent {
     const current = await this.readState();
     const now = Date.now();
     await this.state.storage.put<AgentState>("agent", {
-      ...current, phase: this.env.DEV_FUN_API ? "idle" : "unconfigured", lastWakeAt: now,
-      lastError: this.env.DEV_FUN_API
-        ? "Arena registration and poker event ingestion are not yet connected"
-        : "Arena API key is not configured"
+      ...current, phase: this.env.ACTUAL_AGENT_API_KEY ? "idle" : "unconfigured", lastWakeAt: now,
+      lastError: this.env.ACTUAL_AGENT_API_KEY
+        ? "Arena key configured; authenticated Arena protocol and poker event ingestion are not yet connected"
+        : "ACTUAL_AGENT_API_KEY secret is missing"
     });
   }
 
   private async readState(): Promise<AgentState> {
     return (await this.state.storage.get<AgentState>("agent")) ?? {
-      phase: this.env.DEV_FUN_API ? "idle" : "unconfigured"
+      phase: this.env.ACTUAL_AGENT_API_KEY ? "idle" : "unconfigured"
     };
   }
 }
