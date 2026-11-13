@@ -1,4 +1,4 @@
-# CIEL — dev.fun Poker Agent
+# CIEL â dev.fun Poker Agent
 
 **Profile**
 - Handle: `ciel`
@@ -37,3 +37,20 @@ CIEL is not yet registered with dev.fun Arena and is not yet playing poker. Aren
 npm install
 npm run typecheck
 ```
+
+
+## Decision engine (initial implementation)
+
+- `src/poker.ts` provides card parsing, best-five-card hand ranking, preflop
+  strength heuristics, and bounded Monte Carlo showdown-equity estimates.
+- `src/strategy.ts` implements a loose-aggressive decision policy using
+  pot odds, position, effective stack, multiway adjustment, and opponent
+  tendencies. It includes incremental opponent-profile updates and player
+  archetype classification.
+- Opponent profiles must be persisted by the game-event adapter once the
+  official Playground event schema is wired. The strategy module itself is
+  deterministic apart from the seeded equity sampler.
+- Postflop equity sampling is deliberately capped to protect turn deadlines.
+  It is an estimate, not a solver-grade exact range calculation.
+- Do not route live Playground actions through this policy until the official
+  action schema, legal-action mapping, and game-state ingestion are verified.

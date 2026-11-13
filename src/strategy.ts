@@ -26,6 +26,7 @@ export interface DecisionContext {
   holeCards: string[];
   board: string[];
   opponents: OpponentStats[];
+  /** Number of opponents still contesting the pot (excluding CIEL). */
   playersRemaining?: number;
   minRaiseAmount?: number;
   maxRaiseAmount?: number;
@@ -103,18 +104,17 @@ function decision(
  */
 export function decideAction(ctx: DecisionContext): StrategyDecision {
   const opponents = sampleQualified(ctx.opponents);
-  const count = Math.max(1, ctx.playersRemaining ?? ctx.opponents.length + 1);
-  const multiway = count >= 3;
+  const opponentCount = Math.max(1, ctx.playersRemaining ?? (ctx.opponents.length || 1));
+  const multiway = opponentCount >= 2;
   const loosePassive = opponents.filter(o => o.vpip >= 0.34 && o.pfr <= 0.16).length;
-  const tight = opponents.filter(o => o.vpip <= 0.16 && o.pfr <= 0.12).length;
   const overfolders = opponents.filter(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0) >= 0.58).length;
-  const callingStations = loosePassive;
+  const callingStations = opponents.filter(o => o.vpip >= 0.34 && (o.foldToBet ?? 0.32) <= 0.25).length;
   const maniacs = opponents.filter(o => o.aggressionFactor >= 2.4 && o.vpip >= 0.28).length;
   const foldRate = mean(opponents.map(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0)), 0.32);
   const position = positionScore(ctx.position);
   const equity = ctx.street === "preflop"
     ? preflopStrength(ctx.holeCards)
-    : estimateEquity(ctx.holeCards, ctx.board, count - 1, ctx.street === "river" ? 90 : 130);
+    : estimateEquity(ctx.holeCards, ctx.board, opponentCount, ctx.street === "river" ? 36 : ctx.street === "turn" ? 30 : 24);
   const potOdds = ctx.callAmount > 0 ? ctx.callAmount / Math.max(1, ctx.potSize + ctx.callAmount) : 0;
   const priceBuffer = multiway ? 0.045 : 0.015;
   const adjustedEquity = clamp(equity + (position > 0 ? 0.025 : 0) - (multiway ? 0.045 : 0));
@@ -147,7 +147,7 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
     }
   }
 
-  const valueThreshold = (multiway ? 0.70 : 0.60) + (ctx.street === "river" ? 0.015 : 0);
+  const valueThreshold = (multiway ? 0.70 : 0.60) - (callingStations > 0 ? 0.05 : 0) + (ctx.street === "river" ? 0.015 : 0);
   if (adjustedEquity >= valueThreshold && legal(ctx, "raise") && effectiveBb > 4) {
     return decision(ctx, "raise", 0.80, `Value raise: estimated equity is strong; ${callingStations} loose-passive opponent(s) increase the value of charging weaker calls.`, equity, potOdds, "value", 2.7);
   }

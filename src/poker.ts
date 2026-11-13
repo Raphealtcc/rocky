@@ -10,10 +10,10 @@ export function parseCard(input: string): Card {
   if (value.length < 2) throw new Error(`Invalid card: ${input}`);
   const rank = RANKS[value[0].toUpperCase()];
   const suit = value.slice(1).toLowerCase();
-  if (!rank || !["s", "h", "d", "c", "♠", "♥", "♦", "♣"].includes(suit)) {
+  if (!rank || !["s", "h", "d", "c", "â ", "â¥", "â¦", "â£"].includes(suit)) {
     throw new Error(`Invalid card: ${input}`);
   }
-  return { rank, suit: ({ "♠": "s", "♥": "h", "♦": "d", "♣": "c" } as Record<string, string>)[suit] || suit };
+  return { rank, suit: ({ "â ": "s", "â¥": "h", "â¦": "d", "â£": "c" } as Record<string, string>)[suit] || suit };
 }
 
 function combinations<T>(items: T[], count: number): T[][] {
@@ -83,7 +83,7 @@ export function estimateEquity(
   holeCards: string[],
   board: string[],
   opponents = 1,
-  iterations = 120
+  iterations = 32
 ): number {
   if (holeCards.length !== 2 || board.length > 5 || opponents < 1) return 0;
   const known = [...holeCards, ...board].map(parseCard);
@@ -103,7 +103,7 @@ export function estimateEquity(
   });
   const random = seededRandom(cardSeed([...holeCards, ...board]));
   let share = 0;
-  const rounds = Math.max(1, Math.min(iterations, 400));
+  const rounds = Math.max(1, Math.min(iterations, 80));
   for (let round = 0; round < rounds; round++) {
     const pool = remaining.slice();
     for (let i = pool.length - 1; i > 0; i--) {
