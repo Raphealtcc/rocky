@@ -3,6 +3,7 @@ import { getInferenceDiagnostics } from "./inference";
 export interface Env {
   CIEL_AGENT: DurableObjectNamespace;
   DEV_FUN_API?: string;
+  GEMINI_API_KEYS?: string;
   INFERENCE_BASE_URL?: string;
   AGENT_HANDLE: string;
   AGENT_NAME: string;
@@ -23,6 +24,7 @@ export default {
         ok: true, agent: env.AGENT_NAME, handle: env.AGENT_HANDLE, mode: env.AGENT_MODE,
         tradingEnabled: env.TRADING_ENABLED === "true",
         inferenceConfigured: Boolean(env.DEV_FUN_API),
+        geminiConfigured: Boolean(env.GEMINI_API_KEYS?.split(',').some((key) => key.trim())),
         inferenceBaseUrl: env.INFERENCE_BASE_URL || "https://inference.dev.fun/api/v1",
         registered: false, joinedCompetition: false
       });
