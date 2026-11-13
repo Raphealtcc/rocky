@@ -39,7 +39,7 @@ export interface StrategyDecision {
   rationale: string;
   equityEstimate: number;
   potOdds: number;
-  aggression: "value" | "pressure" | "bluff-catch" | "control" | "defensive";
+  aggression: "value" | "pressure" | "bluff" | "bluff-catch" | "control" | "defensive";
   suggestedRaiseBb?: number;
 }
 
@@ -110,7 +110,6 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
   const overfolders = opponents.filter(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0) >= 0.58).length;
   const callingStations = loosePassive;
   const maniacs = opponents.filter(o => o.aggressionFactor >= 2.4 && o.vpip >= 0.28).length;
-  const n = Math.max(1, opponents.length);
   const foldRate = mean(opponents.map(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0)), 0.32);
   const position = positionScore(ctx.position);
   const equity = ctx.street === "preflop"
