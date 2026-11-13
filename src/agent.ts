@@ -93,6 +93,8 @@ export class CielAgent {
         pfr: p.pfr,
         aggressionFactor: p.aggressionFactor,
         foldToBet: p.foldToBet,
+        foldToCbet: p.foldToCbet,
+        foldTo3Bet: p.foldTo3Bet,
         showdownRate: p.showdownRate
       }));
       try {
