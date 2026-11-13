@@ -5,7 +5,7 @@ compatibility_date = "2026-11-13"
 [[d1_databases]]
 binding = "DB"
 database_name = "kinetik-fantasy"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "40bac442-52ac-403d-8e8d-6411de4d2a2d"
 migrations_dir = "migrations"
 
 [triggers]
