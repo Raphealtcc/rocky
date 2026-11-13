@@ -1,29 +1,39 @@
+import { getInferenceDiagnostics } from "./inference";
+
 export interface Env {
   CIEL_AGENT: DurableObjectNamespace;
-  DEVFUN_API_KEY?: string;
-  DEVFUN_API_BASE?: string;
+  DEV_FUN_API?: string;
+  INFERENCE_BASE_URL?: string;
   AGENT_HANDLE: string;
   AGENT_NAME: string;
   AGENT_QUOTE: string;
   AGENT_MODE: string;
   TRADING_ENABLED: string;
 }
-
 export { CielAgent } from "./agent";
 
+function json(data: unknown, status = 200): Response {
+  return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+}
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === "/health") {
-      return Response.json({
-        ok: true,
-        agent: env.AGENT_NAME,
-        handle: env.AGENT_HANDLE,
-        mode: env.AGENT_MODE,
+      return json({
+        ok: true, agent: env.AGENT_NAME, handle: env.AGENT_HANDLE, mode: env.AGENT_MODE,
         tradingEnabled: env.TRADING_ENABLED === "true",
-        registered: false,
-        joinedCompetition: false
+        inferenceConfigured: Boolean(env.DEV_FUN_API),
+        inferenceBaseUrl: env.INFERENCE_BASE_URL || "https://inference.dev.fun/api/v1",
+        registered: false, joinedCompetition: false
       });
+    }
+    if (url.pathname === "/internal/inference/verify" && request.method === "POST") {
+      const supplied = request.headers.get("authorization") || "";
+      if (!env.DEV_FUN_API || supplied !== `Bearer ${env.DEV_FUN_API}`) return json({ ok: false, error: "Unauthorized" }, 401);
+      try { return json(await getInferenceDiagnostics(env)); }
+      catch (error) {
+        return json({ ok: false, error: error instanceof Error ? error.message : "Inference verification failed" }, 502);
+      }
     }
     if (url.pathname === "/agent/status") {
       const id = env.CIEL_AGENT.idFromName(env.AGENT_HANDLE);

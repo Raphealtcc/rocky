@@ -1,4 +1,4 @@
-name = "ciel-poker-agent"
+name = "kinetik"
 main = "src/index.ts"
 compatibility_date = "2026-11-13"
 
@@ -15,4 +15,5 @@ AGENT_HANDLE = "ciel"
 AGENT_NAME = "CIEL"
 AGENT_QUOTE = "the all knowing harbinger of doom"
 AGENT_MODE = "playground"
+INFERENCE_BASE_URL = "https://inference.dev.fun/api/v1"
 TRADING_ENABLED = "false"
