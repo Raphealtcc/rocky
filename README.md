@@ -1,93 +1,36 @@
-# kinetik
+# KINETK Fantasy Sentinel
 
+A zero-budget Cloudflare + browser companion for organizing legitimate KINETK Fantasy campaign browsing.
 
+## Important boundary
 
-## Getting started
+This project does **not** fabricate scans, simulate KINETK extension activity, bypass campaign controls, or claim that a page visit is a credited detection. The official KINETK extension remains the source of truth for detections and points. This companion discovers and queues public content, opens it in the user's browser on request, and records candidate/visit metadata. Confirmed detections may only be imported through a KINETK-supported integration or entered as user-confirmed records.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## Architecture
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+- `worker/`: Cloudflare Worker API.
+- `extension/`: Chrome/Chromium Manifest V3 companion. It opens queued pages and records explicit user actions; it does not inspect or modify the KINETK extension.
+- `migrations/`: D1 schema.
+- `wrangler.toml`: Worker and D1 configuration.
 
-## Add your files
+## Local browser flow
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+1. Install the official KINETK extension and sign in normally.
+2. Load this companion from `extension/` using the browser's extension developer mode.
+3. Configure the deployed Worker URL in the companion.
+4. Add candidate URLs to the queue.
+5. Click **Open next** to open a real page in your normal browser. The official KINETK extension may process the page according to its own rules.
+6. Mark a candidate visited only after you actually viewed it. A visit is not a credited scan.
 
-```
-cd existing_repo
-git remote add origin https://gitlab.com/leno3z4rrrri/kinetik.git
-git branch -M main
-git push -uf origin main
-```
+## Cloudflare deployment
 
-## Integrate with your tools
+1. Create a D1 database named `kinetik-fantasy`.
+2. Put its database ID into `wrangler.toml`.
+3. Run `wrangler d1 migrations apply kinetik-fantasy --remote`.
+4. Deploy with `wrangler deploy`.
 
-* [Set up project integrations](https://gitlab.com/leno3z4rrrri/kinetik/-/settings/integrations)
+No wallet secrets, KINETK credentials, or browser cookies belong in this project.
 
-## Collaborate with your team
+## Current status
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
-
-## Test and Deploy
-
-Use the built-in continuous integration in GitLab.
-
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+Initial scaffold. KINETK's public documentation has not yet established a supported public API for remote scan submission or reading verified scan events. Do not reverse-engineer private extension internals.
