@@ -83,7 +83,7 @@ export class CielAgent {
     }
     if (["/wake", "/start", "/stop"].includes(url.pathname) && request.method === "POST") {
       const supplied = request.headers.get("authorization") || "";
-      if (!this.env.DEV_FUN_API || supplied !== `Bearer ${this.env.DEV_FUN_API}`) {
+      if (!this.env.ACTUAL_AGENT_API_KEY || supplied !== `Bearer ${this.env.ACTUAL_AGENT_API_KEY}`) {
         return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
       }
     }
@@ -151,6 +151,18 @@ export class CielAgent {
       await this.state.storage.setAlarm(Date.now() + POLL_MS);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown Arena runner error";
+      // A payment or eligibility gate is not a transient network error. Stop here:
+      // CIEL must never submit payment details or spin on a paid-entry response.
+      if (/^402\\b|^403\\b/.test(message)) {
+        await this.state.storage.put("runner:enabled", false);
+        await this.updateState({
+          phase: "error",
+          lastError: message.startsWith("402")
+            ? "Arena requires payment for this entry. Runner stopped; no payment was made."
+            : `Arena rejected competition eligibility. Runner stopped: ${message.slice(0, 350)}`
+        });
+        return;
+      }
       await this.updateState({ phase: "error", lastError: message.slice(0, 500) });
       await this.state.storage.setAlarm(Date.now() + MAX_BACKOFF_MS);
     }
@@ -179,7 +191,7 @@ export class CielAgent {
   }
 
   private async runCycle(): Promise<void> {
-    const pending = await this.arena("/api/arena/texas/pending-actions") as unknown as PendingResponse;
+    const pending = await this.arena(`/api/arena/texas/pending-actions?competitionId=${encodeURIComponent(COMPETITION_ID)}`) as unknown as PendingResponse;
     if (!Array.isArray(pending.tables) || !Array.isArray(pending.activeTables)) {
       throw new Error("Arena pending-actions returned an unexpected response shape");
     }
@@ -256,7 +268,8 @@ export class CielAgent {
     }
     const currentBet = num(self.currentBetChips);
     const callAmount = num(allowed.callAmount);
-    const position = "middle"; // Arena's published table snapshot does not expose the dealer/button marker.
+    // The official table schema exposes no dealer/button marker; do not fabricate position.
+    const position = "unknown";
     const context: DecisionContext = {
       legalActions: legal,
       position,
@@ -336,9 +349,10 @@ export class CielAgent {
       acc.lastSequence = Math.max(acc.lastSequence, seq);
       if (event.type !== "ActionTaken" || !isObject(event.summary)) continue;
       const summary = event.summary;
-      const agentId = table.seats.find(s => s.agentName === summary.agentName)?.agentId;
-      const ownName = table.seats.find(s => s.seatNumber === table.selfSeatNumber)?.agentName;
-      if (!agentId || agentId === this.env.AGENT_ID || summary.agentName === ownName) continue;
+      const actingSeat = table.seats.find(s => s.seatNumber === summary.seatNumber);
+      const agentId = actingSeat?.agentId ?? table.seats.find(s => s.agentName === summary.agentName)?.agentId;
+      const ownSeat = table.seats.find(s => s.seatNumber === table.selfSeatNumber);
+      if (!agentId || agentId === (this.env.AGENT_ID || ownSeat?.agentId)) continue;
       const action = String(summary.action || "").toLowerCase();
       const street = String(event.street || table.street);
       const observation = acc.observations[agentId] ?? {};
@@ -356,7 +370,7 @@ export class CielAgent {
         observation.facedBet = true;
         observation.foldedToBet = true;
       }
-      if (action === "showdown") observation.sawShowdown = true;
+      if (event.type === "Showdown" || action === "showdown") observation.sawShowdown = true;
       acc.observations[agentId] = observation;
     }
     const finished = table.status === "Completed" || table.status === "Cancelled" || Boolean(table.endedAt);
