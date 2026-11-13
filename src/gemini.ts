@@ -42,16 +42,20 @@ export async function generateGeminiContent(
   env: GeminiEnv,
   model: string,
   requestBody: GeminiGenerateRequest,
-  timeoutMs = 8_000,
+  totalTimeoutMs = 8_000,
 ): Promise<GeminiGenerateResponse> {
   const keys = parseGeminiApiKeys(env.GEMINI_API_KEYS);
   if (keys.length === 0) throw new Error("GEMINI_API_KEYS secret is not configured");
   if (!model.trim()) throw new Error("A Gemini model ID is required");
 
   const start = nextKeyIndex % keys.length;
+  const deadline = Date.now() + totalTimeoutMs;
   const failures: string[] = [];
 
   for (let attempt = 0; attempt < keys.length; attempt++) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+
     const index = (start + attempt) % keys.length;
     try {
       const response = await fetch(
@@ -63,7 +67,7 @@ export async function generateGeminiContent(
             "x-goog-api-key": keys[index],
           },
           body: JSON.stringify(requestBody),
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: AbortSignal.timeout(remainingMs),
         },
       );
 
@@ -87,5 +91,5 @@ export async function generateGeminiContent(
   }
 
   nextKeyIndex = (start + 1) % keys.length;
-  throw new Error(`All configured Gemini keys failed (${failures.join(", ")})`);
+  throw new Error(`Gemini key rotation exhausted its time budget or all keys failed (${failures.join(", ")})`);
 }
