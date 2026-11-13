@@ -100,9 +100,7 @@ export class CielAgent {
       if (pending.activeTables.length > 0 || pending.lobby || pending.tables.some(t => t.status === "Active")) {
         return Response.json({ ok: false, error: "Cannot reset chips while CIEL has a lobby entry or chips/table activity in progress" }, { status: 409 });
       }
-      await this.maybeReviewOpponents();
-
-    const participant = pending.participant;
+      const participant = pending.participant;
       if (!participant || participant.chipState !== "busted" || num(participant.tableChips) > 0) {
         return Response.json({ ok: false, error: "CIEL is not confirmed busted with zero chips locked in play", participant: participant ?? null }, { status: 409 });
       }
@@ -252,8 +250,7 @@ export class CielAgent {
 
     const participant = pending.participant;
     if (participant?.chipState === "busted") {
-      await this.updateState({ phase: "busted", lastError: "CIEL is busted. Automatic rebuy is disabled; owner approval is required." });
-      await this.state.storage.put("runner:enabled", false);
+      await this.tryAutomaticFreeRebuy(participant);
       return;
     }
     if (participant && participant.chipState !== "available") {
@@ -275,6 +272,57 @@ export class CielAgent {
       participant: joined.participant ?? participant,
       lastJoinAt: Date.now()
     });
+  }
+
+  /**
+   * Automatically attempt only a no-payment Arena rebuy. The Arena API signals
+   * paid rebuys with HTTP 402 + paymentReference; this code never pays or
+   * submits a wallet transaction.
+   */
+  private async tryAutomaticFreeRebuy(participant: NonNullable<PendingResponse["participant"]>): Promise<void> {
+    const status = await this.arena(
+      `/api/arena/texas/rebuy-status?competitionId=${encodeURIComponent(COMPETITION_ID)}`
+    );
+    if (status.canRebuyNow !== true) {
+      const remaining = num(status.rebuysRemaining);
+      const reason = typeof status.cannotRebuyReason === "string"
+        ? status.cannotRebuyReason
+        : "Arena currently does not allow a rebuy";
+      await this.updateState({ phase: "busted", lastError: `Automatic rebuy unavailable: ${reason}` });
+      if (remaining > 0) {
+        // Keep the DO alive and retry eligibility later (e.g. a cooldown).
+        await this.state.storage.put("runner:enabled", true);
+        await this.state.storage.setAlarm(Date.now() + 60_000);
+      } else {
+        await this.state.storage.put("runner:enabled", false);
+      }
+      return;
+    }
+
+    const result = await this.arena("/api/arena/texas/rebuy", {
+      method: "POST",
+      body: JSON.stringify({ competitionId: COMPETITION_ID })
+    }, true);
+
+    if (result.__httpStatus === 402) {
+      await this.updateState({
+        phase: "busted",
+        lastError: "Arena requires payment for rebuy. No payment was made; owner action is required."
+      });
+      await this.state.storage.put("runner:enabled", false);
+      return;
+    }
+    if (!result.participant || result.participant.chipState === "busted" || num(result.participant.totalChips) <= 0) {
+      throw new Error("Arena rebuy response did not confirm a positive participant chip balance");
+    }
+
+    await this.state.storage.put("agent:lastAutoRebuyAt", Date.now());
+    await this.updateState({
+      phase: "idle",
+      participant: result.participant,
+      lastError: undefined
+    });
+    // alarm() will schedule the next polling cycle; no manual wake or PC is needed.
   }
 
   private async maybeReviewOpponents(): Promise<void> {
