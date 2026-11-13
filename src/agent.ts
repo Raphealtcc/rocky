@@ -1,6 +1,7 @@
 import type { InferenceEnv } from "./inference";
 import type { GeminiEnv } from "./gemini";
 import { reviewOpponentPatterns } from "./gemini-advisor";
+import type { ArenaTable as ArenaTableContract, ArenaPendingActionsResponse, ArenaJoinResponse, ArenaActionRequest } from "./arena-types";
 import {
   createOpponentProfile,
   updateOpponentProfile,
@@ -34,24 +35,8 @@ interface AgentState {
   lastError?: string;
 }
 type AnyRecord = Record<string, any>;
-interface ArenaTable extends AnyRecord {
-  tableId: string;
-  status: string;
-  street: string;
-  seats: AnyRecord[];
-  allowedActions: AnyRecord | null;
-  actionDeadlineAt: number | null;
-  currentSeatNumber: number | null;
-  selfSeatNumber: number | null;
-  recentEvents: AnyRecord[];
-}
-interface PendingResponse {
-  tables: ArenaTable[];
-  activeTables: AnyRecord[];
-  participant: AnyRecord | null;
-  lobby: AnyRecord | null;
-  runner: AnyRecord;
-}
+type ArenaTable = ArenaTableContract;
+type PendingResponse = ArenaPendingActionsResponse;
 interface HandAccumulator {
   lastSequence: number;
   betOutstanding: Record<string, boolean>;
@@ -237,10 +222,13 @@ export class CielAgent {
     const joined = await this.arena("/api/arena/texas/join", {
       method: "POST",
       body: JSON.stringify({ competitionId: COMPETITION_ID })
-    });
+    }) as unknown as ArenaJoinResponse;
+    if (joined.kind !== "queued" && joined.kind !== "waiting_for_settlement") {
+      throw new Error("Arena join returned an undocumented response kind; refusing to assume registration succeeded");
+    }
     await this.updateState({
       phase: joined.kind === "queued" ? "queued" : "observing",
-      lobby: joined.lobby ?? null,
+      lobby: joined.lobby,
       participant: joined.participant ?? participant,
       lastJoinAt: Date.now()
     });
@@ -291,9 +279,9 @@ export class CielAgent {
     if (!available.includes(action)) {
       action = available.includes("check") ? "check" : available.includes("fold") ? "fold" : available[0];
     }
-    const body: AnyRecord = {
+    const body: ArenaActionRequest = {
       tableId: table.tableId,
-      action,
+      action: action as ArenaActionRequest["action"],
       message: decision.rationale.slice(0, 500)
     };
     if (["bet", "raise", "all-in"].includes(action)) {
@@ -313,7 +301,8 @@ export class CielAgent {
     }
     if (allowed.reasoningRequired === true) {
       const equity = Math.round(decision.equityEstimate * 100);
-      const pp = "MP pot ctrl";
+      // The API snapshot does not expose button/dealer position; never invent it.
+      const pp = "unknown pot ctrl";
       const spr = (context.effectiveStack / Math.max(1, context.potSize)).toFixed(1);
       const sr = ["bet", "raise", "all-in"].includes(action) ? `SPR ${spr} value` : undefined;
       const parts = [`ke: "${equity}% eq"`, `pp: "${pp}"`];
