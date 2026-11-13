@@ -241,7 +241,7 @@ export class CielAgent {
     if (!legal.length) throw new Error(`No recognized legal action for table ${table.tableId}`);
     const self = table.seats.find(s => s.seatNumber === table.selfSeatNumber);
     const holeCards = Array.isArray(self?.holeCards) ? self.holeCards as string[] : [];
-    if (holeCards.length !== 2) throw new Error(`CIEL's hole cards are unavailable for table ${table.tableId}; refusing to guess`);
+    if (!self || holeCards.length !== 2) throw new Error(`CIEL's seat or hole cards are unavailable for table ${table.tableId}; refusing to guess`);
 
     const opponents = table.seats.filter(s =>
       s.agentId !== self.agentId && s.status === "Active"
