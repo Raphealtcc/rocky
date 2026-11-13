@@ -153,7 +153,7 @@ export class CielAgent {
       const message = error instanceof Error ? error.message : "Unknown Arena runner error";
       // A payment or eligibility gate is not a transient network error. Stop here:
       // CIEL must never submit payment details or spin on a paid-entry response.
-      if (/^402\\b|^403\\b/.test(message)) {
+      if (message.startsWith("402 ") || message.startsWith("403 ")) {
         await this.state.storage.put("runner:enabled", false);
         await this.updateState({
           phase: "error",
@@ -347,6 +347,16 @@ export class CielAgent {
       const seq = num(event.sequence);
       if (seq <= acc.lastSequence) continue;
       acc.lastSequence = Math.max(acc.lastSequence, seq);
+      if (event.type === "Showdown") {
+        for (const seat of table.seats) {
+          if (seat.agentId && seat.agentId !== this.env.AGENT_ID && seat.seatNumber !== table.selfSeatNumber) {
+            const observation = acc.observations[seat.agentId] ?? {};
+            observation.sawShowdown = true;
+            acc.observations[seat.agentId] = observation;
+          }
+        }
+        continue;
+      }
       if (event.type !== "ActionTaken" || !isObject(event.summary)) continue;
       const summary = event.summary;
       const actingSeat = table.seats.find(s => s.seatNumber === summary.seatNumber);
