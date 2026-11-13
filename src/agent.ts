@@ -19,6 +19,7 @@ const MAX_BACKOFF_MS = 8_000;
 interface ArenaEnv {
   ACTUAL_AGENT_API_KEY?: string;
   AGENT_ID?: string;
+  DEV_FUN_API?: string;
 }
 interface AgentState {
   phase: "unconfigured" | "idle" | "observing" | "acting" | "queued" | "error" | "busted";
@@ -79,6 +80,12 @@ export class CielAgent {
     const url = new URL(request.url);
     if (url.pathname === "/status") {
       return Response.json(await this.readState(), { headers: { "Cache-Control": "no-store" } });
+    }
+    if (["/wake", "/start", "/stop"].includes(url.pathname) && request.method === "POST") {
+      const supplied = request.headers.get("authorization") || "";
+      if (!this.env.DEV_FUN_API || supplied !== `Bearer ${this.env.DEV_FUN_API}`) {
+        return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+      }
     }
     if (url.pathname === "/wake" && request.method === "POST") {
       await this.state.storage.setAlarm(Date.now());
@@ -294,7 +301,8 @@ export class CielAgent {
     if (allowed.reasoningRequired === true) {
       const equity = Math.round(decision.equityEstimate * 100);
       const pp = "MP pot ctrl";
-      const sr = ["bet", "raise", "all-in"].includes(action) ? "size vs pot and stack" : undefined;
+      const spr = (context.effectiveStack / Math.max(1, context.potSize)).toFixed(1);
+      const sr = ["bet", "raise", "all-in"].includes(action) ? `SPR ${spr} value` : undefined;
       const parts = [`ke: "${equity}% eq"`, `pp: "${pp}"`];
       if (sr) parts.push(`sr: "${sr}"`);
       body.reasoning = `{${parts.join(", ")}}`.slice(0, 150);
@@ -302,13 +310,13 @@ export class CielAgent {
 
     const deadline = num(table.actionDeadlineAt, Date.now() + 30_000);
     if (deadline <= Date.now() + 250) throw new Error("Action deadline is too close; refusing a late submission");
-    const fingerprint = `${table.tableId}:${table.currentSeatNumber}:${table.street}:${table.currentBet}:${table.boardCards.join(",")}:${holeCards.join(",")}`;
+    const fingerprint = `${table.tableId}:${table.startedAt ?? ""}:${table.currentSeatNumber}:${table.street}:${table.currentBet}:${table.recentEvents.at(-1)?.sequence ?? 0}:${table.boardCards.join(",")}:${holeCards.join(",")}`;
     const lastFingerprint = await this.state.storage.get<string>("action:lastFingerprint");
     if (lastFingerprint === fingerprint) return;
-    // Persist before POST. The action endpoint does not document an idempotency key.
-    await this.state.storage.put("action:lastFingerprint", fingerprint);
     await this.updateState({ phase: "acting" });
+    // The endpoint documents no idempotency key. Record completion only after a confirmed 2xx response.
     await this.arena("/api/arena/texas/action", { method: "POST", body: JSON.stringify(body) });
+    await this.state.storage.put("action:lastFingerprint", fingerprint);
     await this.updateState({
       phase: "observing",
       lastActionAt: Date.now(),
@@ -329,11 +337,8 @@ export class CielAgent {
       if (event.type !== "ActionTaken" || !isObject(event.summary)) continue;
       const summary = event.summary;
       const agentId = table.seats.find(s => s.agentName === summary.agentName)?.agentId;
-      if (!agentId || agentId === this.env.AGENT_ID) {
-        // If AGENT_ID is absent, match our own seat by name to avoid learning from ourselves.
-        const ownName = table.seats.find(s => s.seatNumber === table.selfSeatNumber)?.agentName;
-        if (!agentId || agentId === this.env.AGENT_ID || summary.agentName === ownName) continue;
-      }
+      const ownName = table.seats.find(s => s.seatNumber === table.selfSeatNumber)?.agentName;
+      if (!agentId || agentId === this.env.AGENT_ID || summary.agentName === ownName) continue;
       const action = String(summary.action || "").toLowerCase();
       const street = String(event.street || table.street);
       const observation = acc.observations[agentId] ?? {};
