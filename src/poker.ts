@@ -7,13 +7,11 @@ const RANKS: Record<string, number> = {
 
 export function parseCard(input: string): Card {
   const value = input.trim().replace(/10/i, "T");
-  if (value.length < 2) throw new Error(`Invalid card: ${input}`);
+  if (value.length !== 2) throw new Error("Invalid card notation; use ranks 2-9,T,J,Q,K,A and suits s,h,d,c");
   const rank = RANKS[value[0].toUpperCase()];
-  const suit = value.slice(1).toLowerCase();
-  if (!rank || !["s", "h", "d", "c", "â ", "â¥", "â¦", "â£"].includes(suit)) {
-    throw new Error(`Invalid card: ${input}`);
-  }
-  return { rank, suit: ({ "â ": "s", "â¥": "h", "â¦": "d", "â£": "c" } as Record<string, string>)[suit] || suit };
+  const suit = value[1].toLowerCase();
+  if (!rank || !["s", "h", "d", "c"].includes(suit)) throw new Error("Invalid card notation; use ASCII suits s,h,d,c");
+  return { rank, suit };
 }
 
 function combinations<T>(items: T[], count: number): T[][] {
@@ -51,20 +49,20 @@ function scoreFive(cards: Card[]): number[] {
   return [0, ...ranks];
 }
 
-export function evaluateHand(input: string[]): number[] {
-  if (input.length < 5 || input.length > 7) throw new Error("Hand evaluation requires 5 to 7 cards");
-  const cards = input.map(parseCard);
-  const ids = cards.map(c => `${c.rank}-${c.suit}`);
-  if (new Set(ids).size !== ids.length) throw new Error("Duplicate card in hand");
-  return combinations(cards, 5).map(scoreFive).sort(compareScores).at(-1)!;
-}
-
 export function compareScores(a: number[], b: number[]): number {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const diff = (a[i] || 0) - (b[i] || 0);
     if (diff) return diff;
   }
   return 0;
+}
+
+export function evaluateHand(input: string[]): number[] {
+  if (input.length < 5 || input.length > 7) throw new Error("Hand evaluation requires 5 to 7 cards");
+  const cards = input.map(parseCard);
+  const ids = cards.map(c => `${c.rank}-${c.suit}`);
+  if (new Set(ids).size !== ids.length) throw new Error("Duplicate card in hand");
+  return combinations(cards, 5).map(scoreFive).sort(compareScores).at(-1)!;
 }
 
 function seededRandom(seed: number): () => number {
@@ -79,25 +77,17 @@ function cardSeed(cards: string[]): number {
   return cards.join("|").split("").reduce((n, c) => (Math.imul(n, 31) + c.charCodeAt(0)) >>> 0, 7);
 }
 
-export function estimateEquity(
-  holeCards: string[],
-  board: string[],
-  opponents = 1,
-  iterations = 32
-): number {
+/** Random-opponent Monte Carlo equity estimate; deliberately capped for Worker CPU limits. */
+export function estimateEquity(holeCards: string[], board: string[], opponents = 1, iterations = 32): number {
   if (holeCards.length !== 2 || board.length > 5 || opponents < 1) return 0;
   const known = [...holeCards, ...board].map(parseCard);
   const ids = known.map(c => `${c.rank}-${c.suit}`);
   if (new Set(ids).size !== ids.length) throw new Error("Duplicate known card");
   if (known.length + opponents * 2 > 52) throw new Error("Too many opponents");
-  if (board.length === 5) {
-    // A complete board still needs opponent hole-card samples.
-  }
+
   const deck: string[] = [];
   for (const rank of Object.keys(RANKS)) for (const suit of ["s", "h", "d", "c"]) deck.push(rank + suit);
-  const blocked = new Set([...holeCards, ...board].map(c => {
-    const parsed = parseCard(c); return `${parsed.rank}-${parsed.suit}`;
-  }));
+  const blocked = new Set(known.map(c => `${c.rank}-${c.suit}`));
   const remaining = deck.filter(c => {
     const parsed = parseCard(c); return !blocked.has(`${parsed.rank}-${parsed.suit}`);
   });
@@ -122,9 +112,11 @@ export function estimateEquity(
   return share / rounds;
 }
 
+/** Coarse preflop hand-strength prior, not a solver-grade equity calculation. */
 export function preflopStrength(holeCards: string[]): number {
   if (holeCards.length !== 2) return 0;
   const [a, b] = holeCards.map(parseCard);
+  if (a.rank === b.rank && a.suit === b.suit) throw new Error("Duplicate hole card");
   const high = Math.max(a.rank, b.rank), low = Math.min(a.rank, b.rank);
   const pair = a.rank === b.rank;
   const suited = a.suit === b.suit;
