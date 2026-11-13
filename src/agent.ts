@@ -384,7 +384,8 @@ export class CielAgent {
       holeCards,
       board: Array.isArray(table.boardCards) ? table.boardCards : [],
       opponents: stats,
-      playersRemaining: Math.max(1, opponents.length + 1),
+      playersRemaining: Math.max(1, opponents.length),
+      callToAmount: num(allowed.callToAmount, callAmount),
       minRaiseAmount: num(allowed.raiseRange?.min ?? allowed.minRaiseTo),
       maxRaiseAmount: num(allowed.raiseRange?.max ?? allowed.maxCommit),
       facingRaise: table.street === "Preflop" && num(table.currentBet) > num(table.bigBlindChips)
