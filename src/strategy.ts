@@ -41,9 +41,10 @@ export interface StrategyDecision {
   confidence: number;
   rationale: string;
   equityEstimate: number;
+  equityBasis: "preflop_strength_prior" | "monte_carlo_random_opponents";
   potOdds: number;
   aggression: "value" | "pressure" | "bluff" | "bluff-catch" | "control" | "defensive";
-  suggestedRaiseBb?: number;
+  suggestedSizeBb?: number;
 }
 
 export interface OpponentObservation {
@@ -100,7 +101,7 @@ function decision(
   aggression: StrategyDecision["aggression"],
   suggestedRaiseBb?: number
 ): StrategyDecision {
-  return { action, confidence: clamp(confidence), rationale, equityEstimate: equity, potOdds, aggression, suggestedRaiseBb };
+  return { action, confidence: clamp(confidence), rationale, equityEstimate: equity, equityBasis: ctx.street === "preflop" ? "preflop_strength_prior" : "monte_carlo_random_opponents", potOdds, aggression, suggestedSizeBb: suggestedRaiseBb };
 }
 
 /**
@@ -182,10 +183,10 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
       : "Pot-odds call: continue only when estimated equity covers the price plus a multiway/uncertainty buffer.", equity, potOdds, maniacs > 0 ? "bluff-catch" : "control");
   }
   if (legal(ctx, "all_in") && adjustedEquity >= 0.88) return decision(ctx, "all_in", 0.66, "Commit only with exceptionally strong estimated equity.", equity, potOdds, "value");
+  if (legal(ctx, "check")) return decision(ctx, "check", 0.55, "Check when available rather than forcing a marginal bet.", equity, potOdds, "control");
   if (legal(ctx, "fold")) {
     return decision(ctx, "fold", 0.68, "Fold: estimated equity does not justify the call price and no supported pressure line is available.", equity, potOdds, "defensive");
   }
-  if (legal(ctx, "check")) return decision(ctx, "check", 0.55, "Check when available rather than forcing a marginal bet.", equity, potOdds, "control");
   if (legal(ctx, "call")) return decision(ctx, "call", 0.30, "Fallback call because no safer legal action is available.", equity, potOdds, "defensive");
   return decision(ctx, ctx.legalActions[0] ?? "fold", 0.1, "Fallback to first platform-provided legal action.", equity, potOdds, "defensive");
 }
