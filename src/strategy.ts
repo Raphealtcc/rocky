@@ -106,7 +106,6 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
   const opponents = sampleQualified(ctx.opponents);
   const opponentCount = Math.max(1, ctx.playersRemaining ?? (ctx.opponents.length || 1));
   const multiway = opponentCount >= 2;
-  const loosePassive = opponents.filter(o => o.vpip >= 0.34 && o.pfr <= 0.16).length;
   const overfolders = opponents.filter(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0) >= 0.58).length;
   const callingStations = opponents.filter(o => o.vpip >= 0.34 && (o.foldToBet ?? 0.32) <= 0.25).length;
   const maniacs = opponents.filter(o => o.aggressionFactor >= 2.4 && o.vpip >= 0.28).length;
@@ -120,7 +119,7 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
   const adjustedEquity = clamp(equity + (position > 0 ? 0.025 : 0) - (multiway ? 0.045 : 0));
   const effectiveBb = ctx.effectiveStack / Math.max(1, ctx.bigBlind);
 
-  if (ctx.callAmount <= 0 && legal(ctx, "check")) {
+  if (ctx.callAmount <= 0 && legal(ctx, "check") && !legal(ctx, "raise")) {
     const valueThreshold = multiway ? 0.70 : 0.60;
     const pressureThreshold = ctx.street === "preflop" ? 0.40 : 0.57;
     if (legal(ctx, "bet") && adjustedEquity >= valueThreshold) {
@@ -136,7 +135,7 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
   if (ctx.street === "preflop") {
     const openThreshold = position > 0 ? 0.31 : position < 0 ? 0.43 : 0.37;
     const threeBetThreshold = ctx.facingRaise ? (position > 0 ? 0.68 : 0.76) : openThreshold;
-    if (adjustedEquity >= threeBetThreshold && legal(ctx, "raise") && effectiveBb > 8) {
+    if (ctx.facingRaise && adjustedEquity >= threeBetThreshold && legal(ctx, "raise") && effectiveBb > 8) {
       return decision(ctx, "raise", 0.72, "Aggressive preflop value: hand strength clears the position-adjusted raise threshold.", equity, potOdds, "value", ctx.facingRaise ? 3.0 : 2.4);
     }
     if (!ctx.facingRaise && adjustedEquity >= openThreshold && legal(ctx, "raise")) {
@@ -172,12 +171,12 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
       ? "Bluff-catch adjustment: aggressive opponents widen their bluff range; call when the price and equity support it."
       : "Pot-odds call: continue only when estimated equity covers the price plus a multiway/uncertainty buffer.", equity, potOdds, maniacs > 0 ? "bluff-catch" : "control");
   }
+  if (legal(ctx, "all_in") && adjustedEquity >= 0.88) return decision(ctx, "all_in", 0.66, "Commit only with exceptionally strong estimated equity.", equity, potOdds, "value");
   if (legal(ctx, "fold")) {
     return decision(ctx, "fold", 0.68, "Fold: estimated equity does not justify the call price and no supported pressure line is available.", equity, potOdds, "defensive");
   }
   if (legal(ctx, "check")) return decision(ctx, "check", 0.55, "Check when available rather than forcing a marginal bet.", equity, potOdds, "control");
   if (legal(ctx, "call")) return decision(ctx, "call", 0.30, "Fallback call because no safer legal action is available.", equity, potOdds, "defensive");
-  if (legal(ctx, "all_in") && adjustedEquity >= 0.88) return decision(ctx, "all_in", 0.66, "Commit only with exceptionally strong estimated equity.", equity, potOdds, "value");
   return decision(ctx, ctx.legalActions[0] ?? "fold", 0.1, "Fallback to first platform-provided legal action.", equity, potOdds, "defensive");
 }
 
