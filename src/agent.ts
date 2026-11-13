@@ -4,25 +4,76 @@ import { reviewOpponentPatterns } from "./gemini-advisor";
 import {
   createOpponentProfile,
   updateOpponentProfile,
+  decideAction,
   type AdaptiveOpponentProfile,
-  type OpponentObservation
+  type OpponentObservation,
+  type PokerAction,
+  type DecisionContext
 } from "./strategy";
 
-interface ArenaEnv { ACTUAL_AGENT_API_KEY?: string; AGENT_ID?: string; }
+const ARENA = "https://arena.dev.fun";
+const COMPETITION_ID = "cmwc4v2dq0tp3wrlbg8rdrptw";
+const POLL_MS = 2_000;
+const MAX_BACKOFF_MS = 8_000;
 
+interface ArenaEnv {
+  ACTUAL_AGENT_API_KEY?: string;
+  AGENT_ID?: string;
+}
 interface AgentState {
-  phase: "unconfigured" | "idle" | "observing" | "acting" | "error";
+  phase: "unconfigured" | "idle" | "observing" | "acting" | "queued" | "error" | "busted";
   lastWakeAt?: number;
-  lastEventId?: string;
-  lastHandId?: string;
-  nextDeadlineAt?: number;
+  lastPollAt?: number;
+  lastActionAt?: number;
+  lastAction?: { tableId: string; action: string; at: number; rationale: string };
+  lastJoinAt?: number;
+  lobby?: unknown;
+  participant?: unknown;
+  activeTableCount?: number;
   lastError?: string;
 }
+type AnyRecord = Record<string, any>;
+interface ArenaTable extends AnyRecord {
+  tableId: string;
+  status: string;
+  street: string;
+  seats: AnyRecord[];
+  allowedActions: AnyRecord | null;
+  actionDeadlineAt: number | null;
+  currentSeatNumber: number | null;
+  selfSeatNumber: number | null;
+  recentEvents: AnyRecord[];
+}
+interface PendingResponse {
+  tables: ArenaTable[];
+  activeTables: AnyRecord[];
+  participant: AnyRecord | null;
+  lobby: AnyRecord | null;
+  runner: AnyRecord;
+}
+interface HandAccumulator {
+  lastSequence: number;
+  betOutstanding: Record<string, boolean>;
+  observations: Record<string, OpponentObservation>;
+  flushed?: boolean;
+}
+const isObject = (v: unknown): v is AnyRecord => Boolean(v && typeof v === "object" && !Array.isArray(v));
+const num = (v: unknown, fallback = 0) => typeof v === "number" && Number.isFinite(v) ? v : fallback;
+const streetName = (street: string): DecisionContext["street"] =>
+  street === "Flop" ? "flop" : street === "Turn" ? "turn" : street === "River" ? "river" : "preflop";
+const legalAction = (action: string): PokerAction | null => {
+  if (action === "all-in") return "all_in";
+  return ["fold", "check", "call", "bet", "raise"].includes(action) ? action as PokerAction : null;
+};
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 
 export class CielAgent {
   private state: DurableObjectState;
   private env: InferenceEnv & GeminiEnv & ArenaEnv;
-  constructor(state: DurableObjectState, env: InferenceEnv & GeminiEnv & ArenaEnv) { this.state = state; this.env = env; }
+  constructor(state: DurableObjectState, env: InferenceEnv & GeminiEnv & ArenaEnv) {
+    this.state = state;
+    this.env = env;
+  }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -33,93 +84,293 @@ export class CielAgent {
       await this.state.storage.setAlarm(Date.now());
       return Response.json({ scheduled: true });
     }
+    if (url.pathname === "/start" && request.method === "POST") {
+      if (!this.env.ACTUAL_AGENT_API_KEY) return Response.json({ ok: false, error: "ACTUAL_AGENT_API_KEY is not configured" }, { status: 503 });
+      await this.state.storage.put("runner:enabled", true);
+      await this.state.storage.setAlarm(Date.now());
+      return Response.json({ ok: true, started: true, competitionId: COMPETITION_ID });
+    }
+    if (url.pathname === "/stop" && request.method === "POST") {
+      await this.state.storage.put("runner:enabled", false);
+      await this.state.storage.deleteAlarm();
+      await this.updateState({ phase: "idle", lastError: "Runner stopped by owner" });
+      return Response.json({ ok: true, stopped: true });
+    }
     if (url.pathname === "/opponents" && request.method === "GET") {
       const entries = await this.state.storage.list<AdaptiveOpponentProfile>({ prefix: "opponent:" });
       const reviews = await this.state.storage.list({ prefix: "review:" });
       const profiles = [...entries.entries()].map(([key, profile]) => {
         const opponentId = key.slice("opponent:".length);
         const review = reviews.get(`review:${opponentId}`) as { archetype?: string; confidence?: number; exploit?: string } | undefined;
-        return {
-          opponentId,
-          profile: {
-            ...profile,
-            geminiArchetype: review?.archetype,
-            geminiConfidence: review?.confidence
-          },
-          review: review ?? null
-        };
+        return { opponentId, profile, review: review ?? null };
       });
       return Response.json({ profiles }, { headers: { "Cache-Control": "no-store" } });
-    }
-    if (url.pathname === "/opponent/observe" && request.method === "POST") {
-      try {
-        const body = await request.json() as { opponentId?: unknown; observation?: unknown };
-        if (typeof body.opponentId !== "string" || !body.opponentId.trim() || body.opponentId.length > 128) {
-          return Response.json({ ok: false, error: "Invalid opponentId" }, { status: 400 });
-        }
-        if (!body.observation || typeof body.observation !== "object" || Array.isArray(body.observation)) {
-          return Response.json({ ok: false, error: "Invalid observation" }, { status: 400 });
-        }
-        const raw = body.observation as Record<string, unknown>;
-        const allowed = ["voluntaryPreflop", "raisedPreflop", "aggressiveAction", "calledBet", "foldedToBet", "facedBet", "sawShowdown", "facedCbet", "foldedToCbet", "faced3Bet", "foldedTo3Bet"] as const;
-        const observation: OpponentObservation = {};
-        for (const field of allowed) {
-          if (raw[field] !== undefined) {
-            if (typeof raw[field] !== "boolean") return Response.json({ ok: false, error: `Invalid ${field}` }, { status: 400 });
-            observation[field] = raw[field] as boolean;
-          }
-        }
-        const opponentId = body.opponentId.trim();
-        const previous = await this.state.storage.get<AdaptiveOpponentProfile>(`opponent:${opponentId}`) ?? createOpponentProfile();
-        const profile = updateOpponentProfile(previous, observation);
-        await this.state.storage.put(`opponent:${opponentId}`, profile);
-        return Response.json({ ok: true, opponentId, profile });
-      } catch {
-        return Response.json({ ok: false, error: "Malformed observation payload" }, { status: 400 });
-      }
     }
     if (url.pathname === "/opponents/review" && request.method === "POST") {
       if (!this.env.GEMINI_API_KEYS) return Response.json({ ok: false, error: "Gemini API keys are not configured" }, { status: 503 });
       const now = Date.now();
       const lastReview = await this.state.storage.get<number>("gemini:lastReviewAt") ?? 0;
-      if (now - lastReview < 5 * 60_000) {
-        return Response.json({ ok: false, error: "Gemini review cooldown active" }, { status: 429 });
-      }
+      if (now - lastReview < 5 * 60_000) return Response.json({ ok: false, error: "Gemini review cooldown active" }, { status: 429 });
       const entries = await this.state.storage.list<AdaptiveOpponentProfile>({ prefix: "opponent:" });
       const profiles = [...entries.entries()].map(([key, p]) => ({
-        opponentId: key.slice("opponent:".length),
-        hands: p.hands,
-        vpip: p.vpip,
-        pfr: p.pfr,
-        aggressionFactor: p.aggressionFactor,
-        foldToBet: p.foldToBet,
-        foldToCbet: p.foldToCbet,
-        foldTo3Bet: p.foldTo3Bet,
-        showdownRate: p.showdownRate
+        opponentId: key.slice("opponent:".length), hands: p.hands, vpip: p.vpip, pfr: p.pfr,
+        aggressionFactor: p.aggressionFactor, foldToBet: p.foldToBet, foldToCbet: p.foldToCbet,
+        foldTo3Bet: p.foldTo3Bet, showdownRate: p.showdownRate
       }));
       try {
         const reviews = await reviewOpponentPatterns(this.env, profiles);
         await this.state.storage.put("gemini:lastReviewAt", now);
         for (const review of reviews) await this.state.storage.put(`review:${review.opponentId}`, review);
-        return Response.json({ ok: true, model: this.env.GEMINI_MODEL || "gemini-3.1-flash-lite", reviewed: reviews.length, reviews });
+        return Response.json({ ok: true, reviewed: reviews.length, reviews });
       } catch {
-        return Response.json({ ok: false, error: "Gemini opponent review failed; deterministic strategy remains available" }, { status: 502 });
+        return Response.json({ ok: false, error: "Gemini opponent review failed; local strategy remains available" }, { status: 502 });
       }
     }
     return new Response("Not found", { status: 404 });
   }
 
   async alarm(): Promise<void> {
-    const current = await this.readState();
+    const enabled = await this.state.storage.get<boolean>("runner:enabled") ?? false;
+    if (!enabled) return;
     const now = Date.now();
-    await this.state.storage.put<AgentState>("agent", {
-      ...current, phase: this.env.ACTUAL_AGENT_API_KEY ? "idle" : "unconfigured", lastWakeAt: now,
-      lastError: this.env.ACTUAL_AGENT_API_KEY
-        ? "Arena key is configured; authentication and poker event ingestion have not yet been verified"
-        : "ACTUAL_AGENT_API_KEY secret is missing"
+    await this.updateState({ lastWakeAt: now, phase: "observing" });
+    if (!this.env.ACTUAL_AGENT_API_KEY) {
+      await this.updateState({ phase: "unconfigured", lastError: "ACTUAL_AGENT_API_KEY secret is missing" });
+      return;
+    }
+    try {
+      await this.runCycle();
+      await this.updateState({ lastPollAt: Date.now(), lastError: undefined });
+      await this.state.storage.setAlarm(Date.now() + POLL_MS);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown Arena runner error";
+      await this.updateState({ phase: "error", lastError: message.slice(0, 500) });
+      await this.state.storage.setAlarm(Date.now() + MAX_BACKOFF_MS);
+    }
+  }
+
+  private async arena(path: string, init: RequestInit = {}): Promise<AnyRecord> {
+    const response = await fetch(`${ARENA}${path}`, {
+      ...init,
+      headers: {
+        "x-arena-api-key": this.env.ACTUAL_AGENT_API_KEY!,
+        "content-type": "application/json",
+        "accept": "application/json",
+        ...(init.headers || {})
+      },
+      signal: AbortSignal.timeout(7_000)
+    });
+    const raw = await response.text();
+    let data: AnyRecord = {};
+    try { data = raw ? JSON.parse(raw) : {}; } catch { data = { raw: raw.slice(0, 500) }; }
+    if (!response.ok) {
+      const error = typeof data.error === "string" ? data.error : `Arena HTTP ${response.status}`;
+      const detail = typeof data.message === "string" ? data.message : "";
+      throw new Error(`${response.status} ${error}${detail ? `: ${detail}` : ""}`);
+    }
+    return data;
+  }
+
+  private async runCycle(): Promise<void> {
+    const pending = await this.arena("/api/arena/texas/pending-actions") as unknown as PendingResponse;
+    if (!Array.isArray(pending.tables) || !Array.isArray(pending.activeTables)) {
+      throw new Error("Arena pending-actions returned an unexpected response shape");
+    }
+    await this.updateState({
+      participant: pending.participant ?? null,
+      lobby: pending.lobby ?? null,
+      activeTableCount: num(pending.runner?.activeTableCount)
+    });
+
+    for (const table of pending.tables) await this.observeHand(table);
+
+    const acting = pending.tables
+      .filter(t => t.status === "Active" && t.allowedActions && t.currentSeatNumber === t.selfSeatNumber)
+      .sort((a, b) => num(a.actionDeadlineAt, Number.MAX_SAFE_INTEGER) - num(b.actionDeadlineAt, Number.MAX_SAFE_INTEGER));
+    if (acting.length) {
+      await this.takeAction(acting[0]);
+      return;
+    }
+
+    // activeTables can contain a seated agent waiting for another player's turn,
+    // or waiting for settlement. Do not call join while any table chips are locked.
+    if (pending.activeTables.length > 0) {
+      await this.updateState({ phase: "observing" });
+      return;
+    }
+    if (pending.lobby) {
+      await this.updateState({ phase: "queued" });
+      return;
+    }
+
+    const participant = pending.participant;
+    if (participant?.chipState === "busted") {
+      await this.updateState({ phase: "busted", lastError: "CIEL is busted. Automatic rebuy is disabled; owner approval is required." });
+      await this.state.storage.put("runner:enabled", false);
+      return;
+    }
+    if (participant && participant.chipState !== "available") {
+      await this.updateState({ phase: "observing" });
+      return;
+    }
+
+    // No lobby and no active table: join. A null participant means first registration.
+    const joined = await this.arena("/api/arena/texas/join", {
+      method: "POST",
+      body: JSON.stringify({ competitionId: COMPETITION_ID })
+    });
+    await this.updateState({
+      phase: joined.kind === "queued" ? "queued" : "observing",
+      lobby: joined.lobby ?? null,
+      participant: joined.participant ?? participant,
+      lastJoinAt: Date.now()
     });
   }
 
+  private async takeAction(table: ArenaTable): Promise<void> {
+    const allowed = table.allowedActions!;
+    const available = Array.isArray(allowed.availableActions) ? allowed.availableActions as string[] : [];
+    const legal = available.map(legalAction).filter((v): v is PokerAction => v !== null);
+    if (!legal.length) throw new Error(`No recognized legal action for table ${table.tableId}`);
+    const self = table.seats.find(s => s.seatNumber === table.selfSeatNumber);
+    const holeCards = Array.isArray(self?.holeCards) ? self.holeCards as string[] : [];
+    if (holeCards.length !== 2) throw new Error(`CIEL's hole cards are unavailable for table ${table.tableId}; refusing to guess`);
+
+    const opponents = table.seats.filter(s =>
+      s.agentId !== self.agentId && s.status === "Active"
+    );
+    const stats: AdaptiveOpponentProfile[] = [];
+    for (const opponent of opponents) {
+      const profile = await this.state.storage.get<AdaptiveOpponentProfile>(`opponent:${opponent.agentId}`);
+      if (profile) {
+        const review = await this.state.storage.get<AnyRecord>(`review:${opponent.agentId}`);
+        stats.push({ ...profile, geminiArchetype: review?.archetype, geminiConfidence: review?.confidence });
+      }
+    }
+    const currentBet = num(self.currentBetChips);
+    const callAmount = num(allowed.callAmount);
+    const position = "middle"; // Arena's published table snapshot does not expose the dealer/button marker.
+    const context: DecisionContext = {
+      legalActions: legal,
+      position,
+      street: streetName(table.street),
+      potSize: num(table.potChips),
+      callAmount,
+      effectiveStack: Math.min(num(self.stackChips), ...opponents.map(o => num(o.stackChips)).filter(n => n > 0), num(self.stackChips)),
+      bigBlind: Math.max(1, num(table.bigBlindChips, 10)),
+      holeCards,
+      board: Array.isArray(table.boardCards) ? table.boardCards : [],
+      opponents: stats,
+      playersRemaining: Math.max(1, opponents.length + 1),
+      minRaiseAmount: num(allowed.raiseRange?.min ?? allowed.minRaiseTo),
+      maxRaiseAmount: num(allowed.raiseRange?.max ?? allowed.maxCommit),
+      facingRaise: table.street === "Preflop" && num(table.currentBet) > num(table.bigBlindChips)
+    };
+    const decision = decideAction(context);
+    let action = decision.action === "all_in" ? "all-in" : decision.action;
+    if (!available.includes(action)) {
+      action = available.includes("check") ? "check" : available.includes("fold") ? "fold" : available[0];
+    }
+    const body: AnyRecord = {
+      tableId: table.tableId,
+      action,
+      message: decision.rationale.slice(0, 500)
+    };
+    if (["bet", "raise", "all-in"].includes(action)) {
+      const range = action === "bet" ? allowed.betRange : action === "raise" ? allowed.raiseRange : null;
+      const minimum = num(range?.min ?? (action === "bet" ? allowed.minBet : allowed.minRaiseTo), 0);
+      const maximum = num(range?.max ?? allowed.maxCommit, num(allowed.maxCommit));
+      const suggested = decision.suggestedSizeBb
+        ? Math.round(decision.suggestedSizeBb * context.bigBlind)
+        : maximum;
+      const target = action === "all-in"
+        ? num(allowed.allInToAmount, maximum)
+        : clamp(suggested, minimum, maximum);
+      if (!Number.isFinite(target) || target < minimum || target > maximum) {
+        throw new Error(`Calculated ${action} amount is outside Arena's legal range`);
+      }
+      body.amount = Math.round(target);
+    }
+    if (allowed.reasoningRequired === true) {
+      const equity = Math.round(decision.equityEstimate * 100);
+      const pp = "MP pot ctrl";
+      const sr = ["bet", "raise", "all-in"].includes(action) ? "size vs pot and stack" : undefined;
+      const parts = [`ke: "${equity}% eq"`, `pp: "${pp}"`];
+      if (sr) parts.push(`sr: "${sr}"`);
+      body.reasoning = `{${parts.join(", ")}}`.slice(0, 150);
+    }
+
+    const deadline = num(table.actionDeadlineAt, Date.now() + 30_000);
+    if (deadline <= Date.now() + 250) throw new Error("Action deadline is too close; refusing a late submission");
+    const fingerprint = `${table.tableId}:${table.currentSeatNumber}:${table.street}:${table.currentBet}:${table.boardCards.join(",")}:${holeCards.join(",")}`;
+    const lastFingerprint = await this.state.storage.get<string>("action:lastFingerprint");
+    if (lastFingerprint === fingerprint) return;
+    // Persist before POST. The action endpoint does not document an idempotency key.
+    await this.state.storage.put("action:lastFingerprint", fingerprint);
+    await this.updateState({ phase: "acting" });
+    await this.arena("/api/arena/texas/action", { method: "POST", body: JSON.stringify(body) });
+    await this.updateState({
+      phase: "observing",
+      lastActionAt: Date.now(),
+      lastAction: { tableId: table.tableId, action, at: Date.now(), rationale: decision.rationale }
+    });
+  }
+
+  private async observeHand(table: ArenaTable): Promise<void> {
+    if (!Array.isArray(table.recentEvents) || !table.tableId) return;
+    const key = `hand:${table.tableId}`;
+    const acc = await this.state.storage.get<HandAccumulator>(key) ?? {
+      lastSequence: 0, betOutstanding: {}, observations: {}
+    };
+    for (const event of table.recentEvents.sort((a, b) => num(a.sequence) - num(b.sequence))) {
+      const seq = num(event.sequence);
+      if (seq <= acc.lastSequence) continue;
+      acc.lastSequence = Math.max(acc.lastSequence, seq);
+      if (event.type !== "ActionTaken" || !isObject(event.summary)) continue;
+      const summary = event.summary;
+      const agentId = table.seats.find(s => s.agentName === summary.agentName)?.agentId;
+      if (!agentId || agentId === this.env.AGENT_ID) {
+        // If AGENT_ID is absent, match our own seat by name to avoid learning from ourselves.
+        const ownName = table.seats.find(s => s.seatNumber === table.selfSeatNumber)?.agentName;
+        if (!agentId || agentId === this.env.AGENT_ID || summary.agentName === ownName) continue;
+      }
+      const action = String(summary.action || "").toLowerCase();
+      const street = String(event.street || table.street);
+      const observation = acc.observations[agentId] ?? {};
+      if (street === "Preflop" && ["call", "bet", "raise", "all-in"].includes(action)) observation.voluntaryPreflop = true;
+      if (street === "Preflop" && ["raise", "all-in"].includes(action)) observation.raisedPreflop = true;
+      if (["bet", "raise", "all-in"].includes(action)) {
+        observation.aggressiveAction = true;
+        acc.betOutstanding[street] = true;
+      }
+      if (action === "call") {
+        observation.calledBet = true;
+        if (acc.betOutstanding[street]) observation.facedBet = true;
+      }
+      if (action === "fold" && acc.betOutstanding[street]) {
+        observation.facedBet = true;
+        observation.foldedToBet = true;
+      }
+      if (action === "showdown") observation.sawShowdown = true;
+      acc.observations[agentId] = observation;
+    }
+    const finished = table.status === "Completed" || table.status === "Cancelled" || Boolean(table.endedAt);
+    if (finished && !acc.flushed) {
+      for (const [agentId, observation] of Object.entries(acc.observations)) {
+        const previous = await this.state.storage.get<AdaptiveOpponentProfile>(`opponent:${agentId}`) ?? createOpponentProfile();
+        await this.state.storage.put(`opponent:${agentId}`, updateOpponentProfile(previous, observation));
+      }
+      acc.flushed = true;
+    }
+    await this.state.storage.put(key, acc);
+  }
+
+  private async updateState(patch: Partial<AgentState>): Promise<void> {
+    const current = await this.readState();
+    const next = { ...current, ...patch };
+    if (patch.lastError === undefined && "lastError" in patch) delete next.lastError;
+    await this.state.storage.put("agent", next);
+  }
   private async readState(): Promise<AgentState> {
     return (await this.state.storage.get<AgentState>("agent")) ?? {
       phase: this.env.ACTUAL_AGENT_API_KEY ? "idle" : "unconfigured"

@@ -28,10 +28,10 @@ export default {
         tradingEnabled: env.TRADING_ENABLED === "true",
         arenaConfigured: Boolean(env.ACTUAL_AGENT_API_KEY),
         inferenceConfigured: Boolean(env.DEV_FUN_API),
-        geminiConfigured: Boolean(env.GEMINI_API_KEYS?.split(',').some((key) => key.trim())),
-        geminiModel: env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
+        geminiConfigured: Boolean(env.GEMINI_API_KEYS?.split(",").some((key) => key.trim())),
+        geminiModel: env.GEMINI_MODEL || "gemini-3.1-flash-lite",
         inferenceBaseUrl: env.INFERENCE_BASE_URL || "https://inference.dev.fun/api/v1",
-        registrationStatus: 'not_verified', competitionStatus: 'not_verified'
+        competitionId: "cmwc4v2dq0tp3wrlbg8rdrptw"
       });
     }
     if (url.pathname === "/internal/inference/verify" && request.method === "POST") {
@@ -42,13 +42,14 @@ export default {
         return json({ ok: false, error: error instanceof Error ? error.message : "Inference verification failed" }, 502);
       }
     }
-    if (url.pathname === "/agent/status") {
+    if (url.pathname.startsWith("/agent/")) {
       const id = env.CIEL_AGENT.idFromName(env.AGENT_HANDLE);
-      return env.CIEL_AGENT.get(id).fetch("https://internal/status");
-    }
-    if (url.pathname === "/agent/wake" && request.method === "POST") {
-      const id = env.CIEL_AGENT.idFromName(env.AGENT_HANDLE);
-      return env.CIEL_AGENT.get(id).fetch("https://internal/wake", { method: "POST" });
+      const stub = env.CIEL_AGENT.get(id);
+      const internalPath = url.pathname.slice("/agent".length) || "/status";
+      if (["/start", "/stop", "/wake"].includes(internalPath) && request.method !== "POST") {
+        return json({ ok: false, error: "POST required" }, 405);
+      }
+      return stub.fetch(new Request(`https://internal${internalPath}`, request));
     }
     return new Response("CIEL poker agent", { status: 200 });
   }
