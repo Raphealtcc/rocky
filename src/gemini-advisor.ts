@@ -7,6 +7,8 @@ export interface OpponentReviewInput {
   pfr: number;
   aggressionFactor: number;
   foldToBet?: number;
+  foldToCbet?: number;
+  foldTo3Bet?: number;
   showdownRate?: number;
 }
 

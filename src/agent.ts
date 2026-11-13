@@ -61,7 +61,7 @@ export class CielAgent {
           return Response.json({ ok: false, error: "Invalid observation" }, { status: 400 });
         }
         const raw = body.observation as Record<string, unknown>;
-        const allowed = ["voluntaryPreflop", "raisedPreflop", "aggressiveAction", "calledBet", "foldedToBet", "facedBet", "sawShowdown"] as const;
+        const allowed = ["voluntaryPreflop", "raisedPreflop", "aggressiveAction", "calledBet", "foldedToBet", "facedBet", "sawShowdown", "facedCbet", "foldedToCbet", "faced3Bet", "foldedTo3Bet"] as const;
         const observation: OpponentObservation = {};
         for (const field of allowed) {
           if (raw[field] !== undefined) {

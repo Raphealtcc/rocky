@@ -54,6 +54,10 @@ export interface OpponentObservation {
   foldedToBet?: boolean;
   facedBet?: boolean;
   sawShowdown?: boolean;
+  facedCbet?: boolean;
+  foldedToCbet?: boolean;
+  faced3Bet?: boolean;
+  foldedTo3Bet?: boolean;
 }
 
 export interface AdaptiveOpponentProfile extends OpponentStats {
@@ -64,6 +68,10 @@ export interface AdaptiveOpponentProfile extends OpponentStats {
   showdowns: number;
   voluntaryHands: number;
   preflopRaises: number;
+  cbetsFaced: number;
+  foldsToCbetCount: number;
+  threeBetsFaced: number;
+  foldsTo3BetCount: number;
 }
 
 const clamp = (n: number, min = 0, max = 1) => Math.max(min, Math.min(max, n));
@@ -108,10 +116,10 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
   const opponents = sampleQualified(ctx.opponents);
   const opponentCount = Math.max(1, ctx.playersRemaining ?? (ctx.opponents.length || 1));
   const multiway = opponentCount >= 2;
-  const overfolders = opponents.filter(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0) >= 0.58 || (o.geminiArchetype === "nit" && (o.geminiConfidence ?? 0) >= 0.7)).length;
+  const overfolders = opponents.filter(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0, o.foldTo3Bet ?? 0) >= 0.58 || (o.geminiArchetype === "nit" && (o.geminiConfidence ?? 0) >= 0.7)).length;
   const callingStations = opponents.filter(o => (o.vpip >= 0.34 && (o.foldToBet ?? 0.32) <= 0.25) || (o.geminiArchetype === "calling_station" && (o.geminiConfidence ?? 0) >= 0.7)).length;
   const maniacs = opponents.filter(o => (o.aggressionFactor >= 2.4 && o.vpip >= 0.28) || (o.geminiArchetype === "loose_aggressive" && (o.geminiConfidence ?? 0) >= 0.7)).length;
-  const foldRate = mean(opponents.map(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0)), 0.32);
+  const foldRate = mean(opponents.map(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0, o.foldTo3Bet ?? 0)), 0.32);
   const position = positionScore(ctx.position);
   const equity = ctx.street === "preflop"
     ? preflopStrength(ctx.holeCards)
@@ -186,7 +194,8 @@ export function createOpponentProfile(): AdaptiveOpponentProfile {
   return {
     hands: 0, vpip: 0.25, pfr: 0.16, aggressionFactor: 1,
     aggressiveActions: 0, passiveCalls: 0, betsFaced: 0, foldsToBets: 0,
-    showdowns: 0, voluntaryHands: 0, preflopRaises: 0
+    showdowns: 0, voluntaryHands: 0, preflopRaises: 0,
+    cbetsFaced: 0, foldsToCbetCount: 0, threeBetsFaced: 0, foldsTo3BetCount: 0
   };
 }
 
@@ -212,6 +221,16 @@ export function updateOpponentProfile(
     next.betsFaced++;
     if (observation.foldedToBet) next.foldsToBets++;
     next.foldToBet = updateRate(next.foldToBet ?? 0.32, observation.foldedToBet ? 1 : 0);
+  }
+  if (observation.facedCbet) {
+    next.cbetsFaced++;
+    if (observation.foldedToCbet) next.foldsToCbetCount++;
+    next.foldToCbet = updateRate(next.foldToCbet ?? 0.32, observation.foldedToCbet ? 1 : 0);
+  }
+  if (observation.faced3Bet) {
+    next.threeBetsFaced++;
+    if (observation.foldedTo3Bet) next.foldsTo3BetCount++;
+    next.foldTo3Bet = updateRate(next.foldTo3Bet ?? 0.32, observation.foldedTo3Bet ? 1 : 0);
   }
   if (observation.sawShowdown) next.showdowns++;
   next.hands++;
