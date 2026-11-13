@@ -17,7 +17,7 @@ export function parseCard(input: string): Card {
 function combinations<T>(items: T[], count: number): T[][] {
   const out: T[][] = [];
   const visit = (start: number, chosen: T[]) => {
-    if (chosen.length === count) { out.push(chosen); return; }
+    if (chosen.length === count) { out.push(chosen.slice()); return; }
     for (let i = start; i <= items.length - (count - chosen.length); i++) {
       chosen.push(items[i]); visit(i + 1, chosen); chosen.pop();
     }
