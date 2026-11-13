@@ -112,20 +112,28 @@ export function estimateEquity(holeCards: string[], board: string[], opponents =
   return share / rounds;
 }
 
-/** Coarse preflop hand-strength prior, not a solver-grade equity calculation. */
+/**
+ * Conservative preflop hand-strength prior. This is a ranking heuristic, not
+ * solver equity; unknown position must use a tight opening threshold.
+ */
 export function preflopStrength(holeCards: string[]): number {
   if (holeCards.length !== 2) return 0;
   const [a, b] = holeCards.map(parseCard);
   if (a.rank === b.rank && a.suit === b.suit) throw new Error("Duplicate hole card");
-  const high = Math.max(a.rank, b.rank), low = Math.min(a.rank, b.rank);
+  const high = Math.max(a.rank, b.rank);
+  const low = Math.min(a.rank, b.rank);
   const pair = a.rank === b.rank;
   const suited = a.suit === b.suit;
   const gap = high - low;
-  let score = pair ? 0.48 + (high - 2) * 0.035 : 0.22 + (high - 2) * 0.022 + (low - 2) * 0.012;
-  if (suited) score += 0.055;
-  if (!pair && gap === 1) score += 0.045;
-  if (!pair && gap === 2) score += 0.02;
+
+  if (pair) return Math.max(0.53, Math.min(0.96, 0.53 + (high - 2) * 0.035));
+
+  let score = 0.16 + (high - 2) * 0.025 + (low - 2) * 0.012;
+  if (suited) score += 0.045;
+  if (gap === 1) score += 0.04;
+  else if (gap === 2) score += 0.015;
+  else if (gap >= 5) score -= 0.10;
   if (high === 14 && low >= 10) score += 0.08;
-  if (high < 10 && gap >= 5) score -= 0.10;
-  return Math.max(0.08, Math.min(0.96, score));
+  if (high === 13 && low >= 10) score += 0.035;
+  return Math.max(0.08, Math.min(0.90, score));
 }

@@ -117,78 +117,90 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
   const opponents = sampleQualified(ctx.opponents);
   const opponentCount = Math.max(1, ctx.playersRemaining ?? (ctx.opponents.length || 1));
   const multiway = opponentCount >= 2;
-  const overfolders = opponents.filter(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0, o.foldTo3Bet ?? 0) >= 0.58 || (o.geminiArchetype === "nit" && (o.geminiConfidence ?? 0) >= 0.7)).length;
-  const callingStations = opponents.filter(o => (o.vpip >= 0.34 && (o.foldToBet ?? 0.32) <= 0.25) || (o.geminiArchetype === "calling_station" && (o.geminiConfidence ?? 0) >= 0.7)).length;
-  const maniacs = opponents.filter(o => (o.aggressionFactor >= 2.4 && o.vpip >= 0.28) || (o.geminiArchetype === "loose_aggressive" && (o.geminiConfidence ?? 0) >= 0.7)).length;
-  const foldRate = mean(opponents.map(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0, o.foldTo3Bet ?? 0)), 0.32);
+  const overfolders = opponents.filter(o =>
+    Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0, o.foldTo3Bet ?? 0) >= 0.65 ||
+    (o.geminiArchetype === "nit" && (o.geminiConfidence ?? 0) >= 0.8)
+  ).length;
+  const callingStations = opponents.filter(o =>
+    (o.vpip >= 0.34 && (o.foldToBet ?? 0.32) <= 0.25) ||
+    (o.geminiArchetype === "calling_station" && (o.geminiConfidence ?? 0) >= 0.8)
+  ).length;
+  const maniacs = opponents.filter(o =>
+    (o.aggressionFactor >= 2.8 && o.vpip >= 0.32) ||
+    (o.geminiArchetype === "loose_aggressive" && (o.geminiConfidence ?? 0) >= 0.8)
+  ).length;
+
   const position = positionScore(ctx.position);
   const equity = ctx.street === "preflop"
     ? preflopStrength(ctx.holeCards)
-    : estimateEquity(ctx.holeCards, ctx.board, opponentCount, ctx.street === "river" ? 36 : ctx.street === "turn" ? 30 : 24);
+    : estimateEquity(ctx.holeCards, ctx.board, opponentCount, ctx.street === "river" ? 48 : ctx.street === "turn" ? 48 : 40);
   const potOdds = ctx.callAmount > 0 ? ctx.callAmount / Math.max(1, ctx.potSize + ctx.callAmount) : 0;
-  const priceBuffer = multiway ? 0.045 : 0.015;
-  const adjustedEquity = clamp(equity + (position > 0 ? 0.025 : 0) - (multiway ? 0.045 : 0));
+  const adjustedEquity = clamp(equity - (multiway ? 0.055 : 0) + (position > 0 ? 0.01 : 0));
   const effectiveBb = ctx.effectiveStack / Math.max(1, ctx.bigBlind);
 
-  if (ctx.callAmount <= 0 && legal(ctx, "check") && !legal(ctx, "raise")) {
-    const valueThreshold = (multiway ? 0.70 : 0.60) - (callingStations > 0 ? 0.05 : 0);
-    const pressureThreshold = ctx.street === "preflop" ? 0.40 : 0.57;
-    if (legal(ctx, "bet") && adjustedEquity >= valueThreshold) {
-      return decision(ctx, "bet", 0.78, "Value bet: strong estimated equity; charge draws and weaker made hands.", equity, 0, "value", Math.min(3.2, Math.max(1.8, ctx.potSize / Math.max(1, ctx.bigBlind) * 0.55)));
-    }
-    if (legal(ctx, "bet") && adjustedEquity >= pressureThreshold && (position > 0 || overfolders > 0)) {
-      const size = overfolders > 0 ? 0.55 : 0.68;
-      return decision(ctx, "bet", 0.64, `Pressure bet: ${overfolders} opponent(s) show elevated fold-to-bet tendencies; position/initiative supports aggression.`, equity, 0, "pressure", Math.max(0.6, Math.min(2.4, ctx.potSize / Math.max(1, ctx.bigBlind) * size)));
-    }
-    return decision(ctx, "check", 0.62, "Take the free card or realise equity; preserve the option to continue on later streets.", equity, 0, "control");
-  }
-
+  // Unknown position is treated conservatively. The current Arena snapshot does
+  // not expose a verified dealer/button marker, so CIEL must not assume late position.
   if (ctx.street === "preflop") {
-    const openThreshold = position > 0 ? 0.31 : position < 0 ? 0.43 : 0.37;
-    const threeBetThreshold = ctx.facingRaise ? (position > 0 ? 0.68 : 0.76) : openThreshold;
-    if (ctx.facingRaise && adjustedEquity >= threeBetThreshold && legal(ctx, "raise") && effectiveBb > 8) {
-      return decision(ctx, "raise", 0.72, "Aggressive preflop value: hand strength clears the position-adjusted raise threshold.", equity, potOdds, "value", ctx.facingRaise ? 3.0 : 2.4);
+    const openThreshold = position > 0 ? 0.55 : position < 0 ? 0.65 : 0.60;
+    const threeBetThreshold = position > 0 ? 0.75 : 0.80;
+    if (ctx.facingRaise) {
+      if (adjustedEquity >= threeBetThreshold && legal(ctx, "raise") && effectiveBb >= 12) {
+        return decision(ctx, "raise", 0.78, "Preflop value 3-bet: premium hand clears a deliberately tight range; no speculative re-raise.", equity, potOdds, "value", 3.0);
+      }
+      const callFloor = Math.max(0.48, potOdds + 0.13);
+      if (legal(ctx, "call") && adjustedEquity >= callFloor && effectiveBb >= 8) {
+        return decision(ctx, "call", 0.65, "Disciplined preflop call: hand strength clears both the price and a domination buffer.", equity, potOdds, "control");
+      }
+    } else {
+      if (adjustedEquity >= openThreshold && legal(ctx, "raise") && effectiveBb >= 8) {
+        return decision(ctx, "raise", 0.70, "Selective preflop open: unknown position requires a stronger starting hand.", equity, potOdds, "value", position > 0 ? 2.3 : 2.6);
+      }
+      const callFloor = Math.max(0.46, potOdds + 0.09);
+      if (legal(ctx, "call") && adjustedEquity >= callFloor) {
+        return decision(ctx, "call", 0.61, "Complete only with a hand strong enough to justify the blind price; avoid loose speculative calls.", equity, potOdds, "control");
+      }
     }
-    if (!ctx.facingRaise && adjustedEquity >= openThreshold && legal(ctx, "raise")) {
-      return decision(ctx, "raise", 0.66, "Loose-aggressive open: widen the opening range in position and seize initiative.", equity, potOdds, "pressure", position > 0 ? 2.3 : 2.7);
+  } else {
+    const valueThreshold = (multiway ? 0.76 : 0.68) - (callingStations > 0 ? 0.035 : 0);
+    if (ctx.callAmount <= 0 && legal(ctx, "check")) {
+      if (legal(ctx, "bet") && adjustedEquity >= valueThreshold) {
+        const size = Math.max(1.5, Math.min(3.0, (ctx.potSize / Math.max(1, ctx.bigBlind)) * 0.48));
+        return decision(ctx, "bet", 0.78, "Value bet with a strong estimated equity advantage; avoid thin automatic betting.", equity, 0, "value", size);
+      }
+
+      // Bluff only against a sufficiently large, observed sample of over-folding.
+      const provenOverfolder = opponents.some(o => o.hands >= 20 &&
+        Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0, o.foldTo3Bet ?? 0) >= 0.68);
+      if (legal(ctx, "bet") && !multiway && provenOverfolder && adjustedEquity >= 0.30) {
+        return decision(ctx, "bet", 0.56, "Rare exploitative stab: heads-up against a proven over-folder with a meaningful sample.", equity, 0, "pressure", 0.65);
+      }
+      return decision(ctx, "check", 0.68, "Check and realise equity; no thin value bet or unsupported bluff.", equity, 0, "control");
     }
-    if (legal(ctx, "call") && adjustedEquity >= potOdds + priceBuffer + (ctx.facingRaise ? 0.07 : 0)) {
-      return decision(ctx, "call", 0.59, "Continue when hand equity justifies the price; avoid paying off oversized raises with dominated holdings.", equity, potOdds, "control");
+
+    if (adjustedEquity >= valueThreshold && legal(ctx, "raise") && effectiveBb > 5) {
+      return decision(ctx, "raise", 0.82, "Value raise only: estimated equity is comfortably ahead; avoid marginal pot inflation.", equity, potOdds, "value", 2.4);
+    }
+
+    const streetFloor = ctx.street === "river" ? (multiway ? 0.62 : 0.56)
+      : ctx.street === "turn" ? (multiway ? 0.56 : 0.49)
+      : (multiway ? 0.52 : 0.45);
+    const callThreshold = Math.max(streetFloor, potOdds + (multiway ? 0.09 : 0.06));
+    if (legal(ctx, "call") && adjustedEquity >= callThreshold) {
+      return decision(ctx, "call", 0.68, maniacs > 0
+        ? "Measured bluff-catch: opponent aggression is noted, but the call still clears the street and pot-odds thresholds."
+        : "Disciplined call: estimated equity clears both the price and the street-specific uncertainty threshold.", equity, potOdds, maniacs > 0 ? "bluff-catch" : "control");
+    }
+
+    // All-in is reserved for near-certain value, never as a substitute for a failed call.
+    if (legal(ctx, "all_in") && adjustedEquity >= 0.93) {
+      return decision(ctx, "all_in", 0.72, "Commit only with exceptionally strong estimated equity.", equity, potOdds, "value");
     }
   }
 
-  const valueThreshold = (multiway ? 0.70 : 0.60) - (callingStations > 0 ? 0.05 : 0) + (ctx.street === "river" ? 0.015 : 0);
-  if (adjustedEquity >= valueThreshold && legal(ctx, "raise") && effectiveBb > 4) {
-    return decision(ctx, "raise", 0.80, `Value raise: estimated equity is strong; ${callingStations} loose-passive opponent(s) increase the value of charging weaker calls.`, equity, potOdds, "value", 2.7);
-  }
-  if (adjustedEquity >= valueThreshold - 0.08 && legal(ctx, "call")) {
-    return decision(ctx, "call", 0.69, "Continue with a strong enough range; avoid inflating the pot unnecessarily.", equity, potOdds, "control");
-  }
-
-  const bluffEquityFloor = ctx.street === "river" ? 0.12 : 0.20;
-  const profitablePressure = foldRate >= 0.58 && overfolders > 0 && !multiway &&
-    adjustedEquity >= bluffEquityFloor && position >= 0 && ctx.callAmount <= ctx.potSize * 0.45;
-  if (profitablePressure && legal(ctx, "raise") && effectiveBb > 5) {
-    return decision(ctx, "raise", 0.57, "Exploitative bluff: opponent sample indicates over-folding; use controlled pressure rather than a large speculative shove.", equity, potOdds, "pressure", 2.2);
-  }
-  if (profitablePressure && legal(ctx, "bet")) {
-    return decision(ctx, "bet", 0.55, "Exploitative stab against a demonstrated over-folder; reduce frequency multiway.", equity, potOdds, "bluff", 0.65);
-  }
-
-  const maniacAdjustment = maniacs > 0 ? 0.045 : 0;
-  const callThreshold = potOdds + priceBuffer - maniacAdjustment;
-  if (legal(ctx, "call") && adjustedEquity >= callThreshold) {
-    return decision(ctx, "call", 0.60, maniacs > 0
-      ? "Bluff-catch adjustment: aggressive opponents widen their bluff range; call when the price and equity support it."
-      : "Pot-odds call: continue only when estimated equity covers the price plus a multiway/uncertainty buffer.", equity, potOdds, maniacs > 0 ? "bluff-catch" : "control");
-  }
-  if (legal(ctx, "all_in") && adjustedEquity >= 0.88) return decision(ctx, "all_in", 0.66, "Commit only with exceptionally strong estimated equity.", equity, potOdds, "value");
-  if (legal(ctx, "check")) return decision(ctx, "check", 0.55, "Check when available rather than forcing a marginal bet.", equity, potOdds, "control");
-  if (legal(ctx, "fold")) {
-    return decision(ctx, "fold", 0.68, "Fold: estimated equity does not justify the call price and no supported pressure line is available.", equity, potOdds, "defensive");
-  }
-  if (legal(ctx, "call")) return decision(ctx, "call", 0.30, "Fallback call because no safer legal action is available.", equity, potOdds, "defensive");
-  return decision(ctx, ctx.legalActions[0] ?? "fold", 0.1, "Fallback to first platform-provided legal action.", equity, potOdds, "defensive");
+  if (legal(ctx, "check")) return decision(ctx, "check", 0.62, "Check when free rather than forcing a marginal action.", equity, potOdds, "control");
+  if (legal(ctx, "fold")) return decision(ctx, "fold", 0.76, "Fold: the hand does not clear the conservative equity and price requirements.", equity, potOdds, "defensive");
+  if (legal(ctx, "call")) return decision(ctx, "call", 0.25, "Last-resort legal fallback; no aggressive action is justified.", equity, potOdds, "defensive");
+  return decision(ctx, ctx.legalActions[0] ?? "fold", 0.1, "Fallback to the first platform-provided legal action.", equity, potOdds, "defensive");
 }
 
 export function createOpponentProfile(): AdaptiveOpponentProfile {

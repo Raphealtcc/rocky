@@ -66,7 +66,7 @@ export class CielAgent {
     if (url.pathname === "/status") {
       return Response.json(await this.readState(), { headers: { "Cache-Control": "no-store" } });
     }
-    if (["/wake", "/start", "/stop"].includes(url.pathname) && request.method === "POST") {
+    if (["/wake", "/start", "/stop", "/reset-chips", "/rebuy-status"].includes(url.pathname)) {
       const supplied = request.headers.get("authorization") || "";
       if (!this.env.ACTUAL_AGENT_API_KEY || supplied !== `Bearer ${this.env.ACTUAL_AGENT_API_KEY}`) {
         return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
@@ -87,6 +87,46 @@ export class CielAgent {
       await this.state.storage.deleteAlarm();
       await this.updateState({ phase: "idle", lastError: "Runner stopped by owner" });
       return Response.json({ ok: true, stopped: true });
+    }
+    if (url.pathname === "/rebuy-status" && request.method === "GET") {
+      const status = await this.arena(`/api/arena/texas/rebuy-status?competitionId=${encodeURIComponent(COMPETITION_ID)}`);
+      return Response.json(status, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/reset-chips" && request.method === "POST") {
+      const pending = await this.arena(`/api/arena/texas/pending-actions?competitionId=${encodeURIComponent(COMPETITION_ID)}`) as unknown as PendingResponse;
+      if (!Array.isArray(pending.tables) || !Array.isArray(pending.activeTables)) {
+        return Response.json({ ok: false, error: "Arena returned an unexpected pending-actions response" }, { status: 502 });
+      }
+      if (pending.activeTables.length > 0 || pending.lobby || pending.tables.some(t => t.status === "Active")) {
+        return Response.json({ ok: false, error: "Cannot reset chips while CIEL has a lobby entry or chips/table activity in progress" }, { status: 409 });
+      }
+      const participant = pending.participant;
+      if (!participant || participant.chipState !== "busted" || num(participant.tableChips) > 0) {
+        return Response.json({ ok: false, error: "CIEL is not confirmed busted with zero chips locked in play", participant: participant ?? null }, { status: 409 });
+      }
+      const eligibility = await this.arena(`/api/arena/texas/rebuy-status?competitionId=${encodeURIComponent(COMPETITION_ID)}`);
+      if (eligibility.canRebuyNow !== true) {
+        return Response.json({ ok: false, error: eligibility.cannotRebuyReason || "Arena does not currently allow a rebuy", eligibility }, { status: 409 });
+      }
+      const result = await this.arena("/api/arena/texas/rebuy", {
+        method: "POST",
+        body: JSON.stringify({ competitionId: COMPETITION_ID })
+      }, true);
+      if (result.__httpStatus === 402) {
+        return Response.json({
+          ok: false,
+          paymentRequired: true,
+          paymentReference: result.paymentReference ?? null,
+          message: "Arena requires payment for this rebuy. No payment was made."
+        }, { status: 402 });
+      }
+      if (!result.participant) {
+        return Response.json({ ok: false, error: "Arena rebuy response did not include a participant balance" }, { status: 502 });
+      }
+      await this.updateState({ phase: "idle", participant: result.participant, lastError: undefined });
+      await this.state.storage.put("runner:enabled", true);
+      await this.state.storage.setAlarm(Date.now());
+      return Response.json({ ok: true, reset: true, resumed: true, participant: result.participant });
     }
     if (url.pathname === "/opponents" && request.method === "GET") {
       const entries = await this.state.storage.list<AdaptiveOpponentProfile>({ prefix: "opponent:" });
@@ -153,7 +193,7 @@ export class CielAgent {
     }
   }
 
-  private async arena(path: string, init: RequestInit = {}): Promise<AnyRecord> {
+  private async arena(path: string, init: RequestInit = {}, returnPaymentRequired = false): Promise<AnyRecord> {
     const response = await fetch(`${ARENA}${path}`, {
       ...init,
       headers: {
@@ -168,6 +208,7 @@ export class CielAgent {
     let data: AnyRecord = {};
     try { data = raw ? JSON.parse(raw) : {}; } catch { data = { raw: raw.slice(0, 500) }; }
     if (!response.ok) {
+      if (response.status === 402 && returnPaymentRequired) return { ...data, __httpStatus: 402 };
       const error = typeof data.error === "string" ? data.error : `Arena HTTP ${response.status}`;
       const detail = typeof data.message === "string" ? data.message : "";
       throw new Error(`${response.status} ${error}${detail ? `: ${detail}` : ""}`);
