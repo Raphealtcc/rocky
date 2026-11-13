@@ -13,6 +13,8 @@ export interface OpponentStats {
   foldToBet?: number;
   continuationBet?: number;
   threeBet?: number;
+  geminiArchetype?: "nit" | "loose_passive" | "loose_aggressive" | "tight_aggressive" | "calling_station" | "unknown";
+  geminiConfidence?: number;
 }
 
 export interface DecisionContext {
@@ -106,9 +108,9 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
   const opponents = sampleQualified(ctx.opponents);
   const opponentCount = Math.max(1, ctx.playersRemaining ?? (ctx.opponents.length || 1));
   const multiway = opponentCount >= 2;
-  const overfolders = opponents.filter(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0) >= 0.58).length;
-  const callingStations = opponents.filter(o => o.vpip >= 0.34 && (o.foldToBet ?? 0.32) <= 0.25).length;
-  const maniacs = opponents.filter(o => o.aggressionFactor >= 2.4 && o.vpip >= 0.28).length;
+  const overfolders = opponents.filter(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0) >= 0.58 || (o.geminiArchetype === "nit" && (o.geminiConfidence ?? 0) >= 0.7)).length;
+  const callingStations = opponents.filter(o => (o.vpip >= 0.34 && (o.foldToBet ?? 0.32) <= 0.25) || (o.geminiArchetype === "calling_station" && (o.geminiConfidence ?? 0) >= 0.7)).length;
+  const maniacs = opponents.filter(o => (o.aggressionFactor >= 2.4 && o.vpip >= 0.28) || (o.geminiArchetype === "loose_aggressive" && (o.geminiConfidence ?? 0) >= 0.7)).length;
   const foldRate = mean(opponents.map(o => Math.max(o.foldToBet ?? 0, o.foldToCbet ?? 0)), 0.32);
   const position = positionScore(ctx.position);
   const equity = ctx.street === "preflop"
@@ -120,7 +122,7 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
   const effectiveBb = ctx.effectiveStack / Math.max(1, ctx.bigBlind);
 
   if (ctx.callAmount <= 0 && legal(ctx, "check") && !legal(ctx, "raise")) {
-    const valueThreshold = multiway ? 0.70 : 0.60;
+    const valueThreshold = (multiway ? 0.70 : 0.60) - (callingStations > 0 ? 0.05 : 0);
     const pressureThreshold = ctx.street === "preflop" ? 0.40 : 0.57;
     if (legal(ctx, "bet") && adjustedEquity >= valueThreshold) {
       return decision(ctx, "bet", 0.78, "Value bet: strong estimated equity; charge draws and weaker made hands.", equity, 0, "value", Math.min(3.2, Math.max(1.8, ctx.potSize / Math.max(1, ctx.bigBlind) * 0.55)));
