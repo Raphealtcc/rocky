@@ -1,0 +1,10 @@
+{
+ "manifest_version":3,
+ "name":"KINETK Fantasy Sentinel Companion",
+ "version":"0.1.0",
+ "description":"Organize fantasy content candidates and open them in your normal browser for genuine review.",
+ "permissions":["storage","tabs","activeTab"],
+ "host_permissions":[],
+ "action":{"default_title":"Fantasy Sentinel","default_popup":"popup.html"},
+ "background":{"service_worker":"service-worker.js","type":"module"}
+}
