@@ -105,13 +105,13 @@ function decision(
 }
 
 /**
- * Loose-aggressive exploitative baseline:
- * - opens wider in position and applies pressure to capped/passive ranges
- * - value-bets wider against calling stations
- * - attacks opponents with a demonstrated over-fold tendency
- * - calls more selectively against aggression, using equity and price
+ * Conservative exploitative baseline:
+ * - treats unknown position as early/neutral, not late
+ * - uses tighter opening and 3-bet thresholds
+ * - avoids thin multiway value bets and unsupported bluffs
+ * - requires street-specific equity plus pot odds before calling
  *
- * Hand equity is sampled locally. Gemini is not in the critical decision path.
+ * Hand equity is sampled locally. Gemini reviews opponents between hands only.
  */
 export function decideAction(ctx: DecisionContext): StrategyDecision {
   const opponents = sampleQualified(ctx.opponents);
@@ -133,7 +133,7 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
   const position = positionScore(ctx.position);
   const equity = ctx.street === "preflop"
     ? preflopStrength(ctx.holeCards)
-    : estimateEquity(ctx.holeCards, ctx.board, opponentCount, ctx.street === "river" ? 48 : ctx.street === "turn" ? 48 : 40);
+    : estimateEquity(ctx.holeCards, ctx.board, opponentCount, ctx.street === "river" ? 36 : ctx.street === "turn" ? 32 : 28);
   const potOdds = ctx.callAmount > 0 ? ctx.callAmount / Math.max(1, ctx.potSize + ctx.callAmount) : 0;
   const adjustedEquity = clamp(equity - (multiway ? 0.055 : 0) + (position > 0 ? 0.01 : 0));
   const effectiveBb = ctx.effectiveStack / Math.max(1, ctx.bigBlind);
@@ -147,7 +147,7 @@ export function decideAction(ctx: DecisionContext): StrategyDecision {
       if (adjustedEquity >= threeBetThreshold && legal(ctx, "raise") && effectiveBb >= 12) {
         return decision(ctx, "raise", 0.78, "Preflop value 3-bet: premium hand clears a deliberately tight range; no speculative re-raise.", equity, potOdds, "value", 3.0);
       }
-      const callFloor = Math.max(0.48, potOdds + 0.13);
+      const callFloor = Math.max(0.62, potOdds + 0.15);
       if (legal(ctx, "call") && adjustedEquity >= callFloor && effectiveBb >= 8) {
         return decision(ctx, "call", 0.65, "Disciplined preflop call: hand strength clears both the price and a domination buffer.", equity, potOdds, "control");
       }

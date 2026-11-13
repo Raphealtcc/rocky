@@ -100,7 +100,9 @@ export class CielAgent {
       if (pending.activeTables.length > 0 || pending.lobby || pending.tables.some(t => t.status === "Active")) {
         return Response.json({ ok: false, error: "Cannot reset chips while CIEL has a lobby entry or chips/table activity in progress" }, { status: 409 });
       }
-      const participant = pending.participant;
+      await this.maybeReviewOpponents();
+
+    const participant = pending.participant;
       if (!participant || participant.chipState !== "busted" || num(participant.tableChips) > 0) {
         return Response.json({ ok: false, error: "CIEL is not confirmed busted with zero chips locked in play", participant: participant ?? null }, { status: 409 });
       }
@@ -273,6 +275,30 @@ export class CielAgent {
       participant: joined.participant ?? participant,
       lastJoinAt: Date.now()
     });
+  }
+
+  private async maybeReviewOpponents(): Promise<void> {
+    if (!this.env.GEMINI_API_KEYS) return;
+    const now = Date.now();
+    const lastReview = await this.state.storage.get<number>("gemini:autoReviewAt") ?? 0;
+    if (now - lastReview < 10 * 60_000) return;
+    const entries = await this.state.storage.list<AdaptiveOpponentProfile>({ prefix: "opponent:" });
+    const profiles = [...entries.entries()].map(([key, p]) => ({
+      opponentId: key.slice("opponent:".length), hands: p.hands, vpip: p.vpip, pfr: p.pfr,
+      aggressionFactor: p.aggressionFactor, foldToBet: p.foldToBet, foldToCbet: p.foldToCbet,
+      foldTo3Bet: p.foldTo3Bet, showdownRate: p.showdownRate
+    }));
+    if (!profiles.some(p => p.hands >= 8)) {
+      await this.state.storage.put("gemini:autoReviewAt", now);
+      return;
+    }
+    try {
+      const reviews = await reviewOpponentPatterns(this.env, profiles);
+      for (const review of reviews) await this.state.storage.put(`review:${review.opponentId}`, review);
+    } catch {
+      // Gemini is advisory only. A review failure must never block Arena play.
+    }
+    await this.state.storage.put("gemini:autoReviewAt", now);
   }
 
   private async takeAction(table: ArenaTable): Promise<void> {
