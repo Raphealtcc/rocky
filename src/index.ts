@@ -4,6 +4,7 @@ export interface Env {
   CIEL_AGENT: DurableObjectNamespace;
   DEV_FUN_API?: string;
   GEMINI_API_KEYS?: string;
+  GEMINI_MODEL?: string;
   INFERENCE_BASE_URL?: string;
   AGENT_HANDLE: string;
   AGENT_NAME: string;

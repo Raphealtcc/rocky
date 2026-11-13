@@ -9,6 +9,7 @@
  */
 export interface GeminiEnv {
   GEMINI_API_KEYS?: string;
+  GEMINI_MODEL?: string;
 }
 
 export interface GeminiGenerateRequest {

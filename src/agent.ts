@@ -1,4 +1,6 @@
 import type { InferenceEnv } from "./inference";
+import type { GeminiEnv } from "./gemini";
+import { reviewOpponentPatterns } from "./gemini-advisor";
 import {
   createOpponentProfile,
   updateOpponentProfile,
@@ -17,8 +19,8 @@ interface AgentState {
 
 export class CielAgent {
   private state: DurableObjectState;
-  private env: InferenceEnv;
-  constructor(state: DurableObjectState, env: InferenceEnv) { this.state = state; this.env = env; }
+  private env: InferenceEnv & GeminiEnv;
+  constructor(state: DurableObjectState, env: InferenceEnv & GeminiEnv) { this.state = state; this.env = env; }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -31,9 +33,11 @@ export class CielAgent {
     }
     if (url.pathname === "/opponents" && request.method === "GET") {
       const entries = await this.state.storage.list<AdaptiveOpponentProfile>({ prefix: "opponent:" });
+      const reviews = await this.state.storage.list({ prefix: "review:" });
       const profiles = [...entries.entries()].map(([key, profile]) => ({
         opponentId: key.slice("opponent:".length),
-        profile
+        profile,
+        review: reviews.get(`review:${key.slice("opponent:".length)}`) ?? null
       }));
       return Response.json({ profiles }, { headers: { "Cache-Control": "no-store" } });
     }
@@ -55,13 +59,39 @@ export class CielAgent {
             observation[field] = raw[field] as boolean;
           }
         }
-        const key = `opponent:${body.opponentId.trim()}`;
-        const previous = await this.state.storage.get<AdaptiveOpponentProfile>(key) ?? createOpponentProfile();
+        const opponentId = body.opponentId.trim();
+        const previous = await this.state.storage.get<AdaptiveOpponentProfile>(`opponent:${opponentId}`) ?? createOpponentProfile();
         const profile = updateOpponentProfile(previous, observation);
-        await this.state.storage.put(key, profile);
-        return Response.json({ ok: true, opponentId: body.opponentId.trim(), profile });
+        await this.state.storage.put(`opponent:${opponentId}`, profile);
+        return Response.json({ ok: true, opponentId, profile });
       } catch {
         return Response.json({ ok: false, error: "Malformed observation payload" }, { status: 400 });
+      }
+    }
+    if (url.pathname === "/opponents/review" && request.method === "POST") {
+      if (!this.env.GEMINI_API_KEYS) return Response.json({ ok: false, error: "Gemini API keys are not configured" }, { status: 503 });
+      const now = Date.now();
+      const lastReview = await this.state.storage.get<number>("gemini:lastReviewAt") ?? 0;
+      if (now - lastReview < 5 * 60_000) {
+        return Response.json({ ok: false, error: "Gemini review cooldown active" }, { status: 429 });
+      }
+      const entries = await this.state.storage.list<AdaptiveOpponentProfile>({ prefix: "opponent:" });
+      const profiles = [...entries.entries()].map(([key, p]) => ({
+        opponentId: key.slice("opponent:".length),
+        hands: p.hands,
+        vpip: p.vpip,
+        pfr: p.pfr,
+        aggressionFactor: p.aggressionFactor,
+        foldToBet: p.foldToBet,
+        showdownRate: p.showdownRate
+      }));
+      try {
+        const reviews = await reviewOpponentPatterns(this.env, profiles);
+        await this.state.storage.put("gemini:lastReviewAt", now);
+        for (const review of reviews) await this.state.storage.put(`review:${review.opponentId}`, review);
+        return Response.json({ ok: true, model: this.env.GEMINI_MODEL || "gemini-3.1-flash-lite", reviewed: reviews.length, reviews });
+      } catch {
+        return Response.json({ ok: false, error: "Gemini opponent review failed; deterministic strategy remains available" }, { status: 502 });
       }
     }
     return new Response("Not found", { status: 404 });
