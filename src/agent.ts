@@ -115,7 +115,7 @@ export class CielAgent {
     await this.state.storage.put<AgentState>("agent", {
       ...current, phase: this.env.ACTUAL_AGENT_API_KEY ? "idle" : "unconfigured", lastWakeAt: now,
       lastError: this.env.ACTUAL_AGENT_API_KEY
-        ? "Arena key configured; authenticated Arena protocol and poker event ingestion are not yet connected"
+        ? "Arena key is configured; authentication and poker event ingestion have not yet been verified"
         : "ACTUAL_AGENT_API_KEY secret is missing"
     });
   }

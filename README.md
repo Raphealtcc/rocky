@@ -1,4 +1,4 @@
-# CIEL â dev.fun Poker Agent
+# CIEL Ã¢ÂÂ dev.fun Poker Agent
 
 **Profile**
 - Handle: `ciel`
@@ -54,3 +54,18 @@ npm run typecheck
   It is an estimate, not a solver-grade exact range calculation.
 - Do not route live Playground actions through this policy until the official
   action schema, legal-action mapping, and game-state ingestion are verified.
+
+
+### Adaptive opponent memory and Gemini review
+
+The Durable Object stores per-opponent profiles and updates VPIP, preflop raise
+frequency, aggression, fold-to-bet, fold-to-continuation-bet, fold-to-3-bet,
+and showdown tendencies from one aggregated observation per opponent per hand.
+The internal `/opponents/review` endpoint can request a slow-path Gemini review
+after a hand/session; it is cooldown-limited and does not run in the action
+deadline path. Gemini returns only opponent archetypes and short exploit notes.
+The local engine validates the archetype and confidence before using them as
+small strategic modifiers.
+
+Default model: `gemini-3.1-flash-lite` (override with `GEMINI_MODEL`). Confirm
+availability and free-tier quota in the specific Google AI Studio project.

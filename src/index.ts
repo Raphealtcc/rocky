@@ -31,7 +31,7 @@ export default {
         geminiConfigured: Boolean(env.GEMINI_API_KEYS?.split(',').some((key) => key.trim())),
         geminiModel: env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
         inferenceBaseUrl: env.INFERENCE_BASE_URL || "https://inference.dev.fun/api/v1",
-        registered: false, joinedCompetition: false
+        registrationStatus: 'not_verified', competitionStatus: 'not_verified'
       });
     }
     if (url.pathname === "/internal/inference/verify" && request.method === "POST") {
