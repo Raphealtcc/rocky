@@ -36,11 +36,19 @@ export class CielAgent {
     if (url.pathname === "/opponents" && request.method === "GET") {
       const entries = await this.state.storage.list<AdaptiveOpponentProfile>({ prefix: "opponent:" });
       const reviews = await this.state.storage.list({ prefix: "review:" });
-      const profiles = [...entries.entries()].map(([key, profile]) => ({
-        opponentId: key.slice("opponent:".length),
-        profile,
-        review: reviews.get(`review:${key.slice("opponent:".length)}`) ?? null
-      }));
+      const profiles = [...entries.entries()].map(([key, profile]) => {
+        const opponentId = key.slice("opponent:".length);
+        const review = reviews.get(`review:${opponentId}`) as { archetype?: string; confidence?: number; exploit?: string } | undefined;
+        return {
+          opponentId,
+          profile: {
+            ...profile,
+            geminiArchetype: review?.archetype,
+            geminiConfidence: review?.confidence
+          },
+          review: review ?? null
+        };
+      });
       return Response.json({ profiles }, { headers: { "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/opponent/observe" && request.method === "POST") {
