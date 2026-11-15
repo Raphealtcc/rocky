@@ -427,7 +427,10 @@ export class CielAgent {
     }
 
     const deadline = num(table.actionDeadlineAt, Date.now() + 30_000);
-    if (deadline <= Date.now() + 250) throw new Error("Action deadline is too close; refusing a late submission");
+    if (deadline <= Date.now() + 250) {
+      await this.updateState({ phase: "observing", lastError: "Skipped an expired action deadline; waiting for Arena to advance the table." });
+      return;
+    }
     const fingerprint = `${table.tableId}:${table.startedAt ?? ""}:${table.currentSeatNumber}:${table.street}:${table.currentBet}:${table.recentEvents.at(-1)?.sequence ?? 0}:${table.boardCards.join(",")}:${holeCards.join(",")}`;
     const lastFingerprint = await this.state.storage.get<string>("action:lastFingerprint");
     if (lastFingerprint === fingerprint) return;
