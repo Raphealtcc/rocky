@@ -20,6 +20,33 @@ function json(data: unknown, status = 200): Response {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 }
 export default {
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil((async () => {
+      if (!env.ACTUAL_AGENT_API_KEY) return;
+      const id = env.CIEL_AGENT.idFromName(env.AGENT_HANDLE);
+      const stub = env.CIEL_AGENT.get(id);
+      const statusResponse = await stub.fetch(new Request("https://internal/status"));
+      if (!statusResponse.ok) return;
+      const state = await statusResponse.json() as { phase?: string; lastWakeAt?: number };
+      const stale = !state.lastWakeAt || Date.now() - state.lastWakeAt > 30_000;
+      if (!stale) return;
+      const headers = { Authorization: `Bearer ${env.ACTUAL_AGENT_API_KEY}` };
+      if (state.phase === "queued" || state.phase === "observing") {
+        const response = await stub.fetch(new Request("https://internal/start", { method: "POST", headers }));
+        if (!response.ok) throw new Error(`CIEL watchdog restart failed: HTTP ${response.status}`);
+        return;
+      }
+      if (state.phase === "busted") {
+        const rebuyResponse = await stub.fetch(new Request("https://internal/rebuy-status", { headers }));
+        if (!rebuyResponse.ok) return;
+        const rebuy = await rebuyResponse.json() as { canRebuyNow?: boolean; rebuysRemaining?: number };
+        if (rebuy.canRebuyNow === true || Number(rebuy.rebuysRemaining || 0) > 0) {
+          const response = await stub.fetch(new Request("https://internal/start", { method: "POST", headers }));
+          if (!response.ok) throw new Error(`CIEL rebuy watchdog restart failed: HTTP ${response.status}`);
+        }
+      }
+    })().catch(error => console.error("CIEL scheduled watchdog error", error)));
+  },
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === "/health") {

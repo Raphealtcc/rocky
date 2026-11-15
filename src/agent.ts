@@ -202,7 +202,7 @@ export class CielAgent {
         "accept": "application/json",
         ...(init.headers || {})
       },
-      signal: AbortSignal.timeout(7_000)
+      signal: AbortSignal.timeout(path.endsWith("/action") ? 6_500 : 15_000)
     });
     const raw = await response.text();
     let data: AnyRecord = {};
