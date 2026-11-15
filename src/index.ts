@@ -73,6 +73,21 @@ export default {
       const id = env.CIEL_AGENT.idFromName(env.AGENT_HANDLE);
       const stub = env.CIEL_AGENT.get(id);
       const internalPath = url.pathname.slice("/agent".length) || "/status";
+      if (internalPath === "/status" && request.method === "GET") {
+        const statusResponse = await stub.fetch(new Request("https://internal/status"));
+        if (statusResponse.ok && env.ACTUAL_AGENT_API_KEY) {
+          const state = await statusResponse.clone().json() as { phase?: string; lastWakeAt?: number };
+          const stale = !state.lastWakeAt || Date.now() - state.lastWakeAt > 30_000;
+          if (stale && (state.phase === "queued" || state.phase === "observing")) {
+            const wake = await stub.fetch(new Request("https://internal/start", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${env.ACTUAL_AGENT_API_KEY}` }
+            }));
+            if (!wake.ok) console.error("CIEL stale-status wake failed", wake.status);
+          }
+        }
+        return statusResponse;
+      }
       if (["/start", "/stop", "/wake"].includes(internalPath) && request.method !== "POST") {
         return json({ ok: false, error: "POST required" }, 405);
       }
