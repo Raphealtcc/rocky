@@ -1,5 +1,5 @@
 interface Env { AI: Ai; DB: D1Database; TELEGRAM_BOT_TOKEN: string; TELEGRAM_WEBHOOK_SECRET: string; TELEGRAM_OWNER_ID: string; AGENT_NAME: string; MODEL_ID: string; MAX_HISTORY_MESSAGES: string; MAX_DAILY_TURNS: string; }
-interface Update { message?: { text?: string; chat: { id: number }; from?: { id: number } } }
+interface Update { message?: { text?: string; chat: { id: number; type?: string }; from?: { id: number } } }
 type Role = "system" | "user" | "assistant";
 const json = (value: unknown, status=200) => new Response(JSON.stringify(value), {status,headers:{"content-type":"application/json"}});
 async function tg(env:Env,method:string,payload:unknown) { const r=await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)}); if(!r.ok) throw new Error(`Telegram API ${method}: HTTP ${r.status}`); return r.json(); }
@@ -42,7 +42,7 @@ export default { async fetch(req:Request,env:Env):Promise<Response> {
  if(req.headers.get("X-Telegram-Bot-Api-Secret-Token")!==env.TELEGRAM_WEBHOOK_SECRET) return new Response("Unauthorized",{status:401});
  let update:Update; try{update=await req.json() as Update}catch{return new Response("Bad request",{status:400})}
  const m=update.message; if(!m?.text||!m.from) return new Response("OK");
- const id=String(m.from.id); if(id!==env.TELEGRAM_OWNER_ID) return new Response("OK");
+ const id=String(m.from.id); if(m.chat.type && m.chat.type!=="private") return new Response("OK"); if(id!==env.TELEGRAM_OWNER_ID) return new Response("OK");
  const t=m.text.trim();
  try {
   let reply:string;
