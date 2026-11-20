@@ -7,8 +7,8 @@ binding = "AI"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "kinetik-fantasy"
-database_id = "40bac442-52ac-403d-8e8d-6411de4d2a2d"
+database_name = "kinetik-aster"
+database_id = "be39a52b-292a-4d6a-87ad-bc4f3a7acede"
 migrations_dir = "migrations"
 
 [vars]
