@@ -1,0 +1,18 @@
+name = "kinetik"
+main = "src/index.ts"
+compatibility_date = "2026-11-20"
+
+[ai]
+binding = "AI"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "kinetik-fantasy"
+database_id = "40bac442-52ac-403d-8e8d-6411de4d2a2d"
+migrations_dir = "migrations"
+
+[vars]
+AGENT_NAME = "Aster"
+MODEL_ID = "@cf/qwen/qwen3.8-27b"
+MAX_HISTORY_MESSAGES = "16"
+MAX_DAILY_TURNS = "35"
