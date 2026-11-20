@@ -22,6 +22,19 @@ async function answer(env:Env,id:string,prompt:string) {
  ]);
  return text;
 }
+
+
+// Compatibility export for the existing CielAgent Durable Object namespace.
+// Poker behavior is retired. The class remains exported so existing namespace
+// metadata and storage are not deleted during the Worker replacement.
+export class CielAgent {
+  constructor(_state: DurableObjectState, _env: Env) {}
+  async fetch(): Promise<Response> {
+    return new Response("Legacy poker agent retired", { status: 410 });
+  }
+  async alarm(): Promise<void> {}
+}
+
 export default { async fetch(req:Request,env:Env):Promise<Response> {
  const u=new URL(req.url);
  if(req.method==="GET"&&u.pathname==="/health") return json({ok:true,agent:env.AGENT_NAME||"Aster",phase:1});
