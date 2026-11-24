@@ -7,10 +7,6 @@ compatibility_flags = ["nodejs_compat"]
 name = "CIEL_AGENT"
 class_name = "CielAgent"
 
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["CielAgent"]
-
 [[d1_databases]]
 binding = "DB"
 database_name = "kinetik-aster"
