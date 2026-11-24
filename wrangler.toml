@@ -1,9 +1,7 @@
 name = "kinetik"
 main = "src/index.ts"
-compatibility_date = "2026-11-20"
-
-[ai]
-binding = "AI"
+compatibility_date = "2026-11-24"
+compatibility_flags = ["nodejs_compat"]
 
 [[durable_objects.bindings]]
 name = "CIEL_AGENT"
@@ -19,8 +17,29 @@ database_name = "kinetik-aster"
 database_id = "be39a52b-292a-4d6a-87ad-bc4f3a7acede"
 migrations_dir = "migrations"
 
+[triggers]
+crons = ["* * * * *"]
+
 [vars]
-AGENT_NAME = "Aster"
-MODEL_ID = "@cf/qwen/qwen3.8-27b"
-MAX_HISTORY_MESSAGES = "16"
-MAX_DAILY_TURNS = "35"
+BOT_ENABLED = "true"
+TRADING_MODE = "paper"
+LIVE_TRADING_ENABLED = "false"
+LIVE_KILL_SWITCH = "true"
+PAPER_START_USDC = "100"
+TRADE_SIZE_USDC = "10"
+MAX_OPEN_POSITIONS = "2"
+MAX_DAILY_LOSS_USDC = "5"
+MIN_LIQUIDITY_USD = "20000"
+MIN_VOLUME_1H_USD = "5000"
+MIN_MOMENTUM_SCORE = "70"
+MAX_SLIPPAGE_BPS = "100"
+MAX_GAS_PCT = "0.05"
+LIVE_MIN_TRADE_USDC = "10"
+PAPER_GAS_USD = "2"
+STOP_LOSS_PCT = "0.12"
+TAKE_PROFIT_PCT = "0.25"
+TRAILING_STOP_PCT = "0.12"
+TRAILING_ACTIVATION_PCT = "0.15"
+MAX_HOLD_MINUTES = "120"
+MAX_TOKEN_AGE_MINUTES = "43200"
+MIN_TOKEN_AGE_MINUTES = "5"
