@@ -25,7 +25,51 @@ async function discover():Promise<Candidate[]>{
  return [...out.values()].sort((a,b)=>b.volume-a.volume).slice(0,25);
 }
 async function price(address:string){const r=await fetch("https://api.dexscreener.com/latest/dex/tokens/"+address);if(!r.ok)throw new Error("DEX Screener "+r.status);const j=await r.json() as any;const p=(j.pairs??[]).filter((x:any)=>x.chainId==="ethereum"&&num(x.liquidity?.usd)>0).sort((a:any,b:any)=>num(b.liquidity?.usd)-num(a.liquidity?.usd))[0];const v=num(p?.priceUsd);if(!v)throw new Error("No Ethereum pair price");return v;}
-async function security(e:Env,c:Candidate){const h:Record<string,string>={accept:"application/json"};if(e.GOPLUS_API_KEY)h.authorization="Bearer "+e.GOPLUS_API_KEY;const r=await fetch("https://api.gopluslabs.io/api/v1/token_security/1?contract_addresses="+c.address,{headers:h});if(!r.ok)throw new Error("GoPlus "+r.status);const j=await r.json() as any,raw=j.result?.[c.address.toLowerCase()]??j.result?.[c.address];if(!raw)return{ok:false,live:false,penalty:100,reasons:["No security record"]};const flag=(k:string)=>String(raw[k]??"0")==="1",reasons:string[]=[];for(const [k,v] of [["is_honeypot","honeypot"],["cannot_sell_all","cannot sell all"],["is_blacklisted","blacklist"],["hidden_owner","hidden owner"],["selfdestruct","selfdestruct"],["owner_change_balance","owner can change balances"]])if(flag(k))reasons.push(v);const buy=num(raw.buy_tax),sell=num(raw.sell_tax);if(buy>.05||sell>.05)reasons.push("tax above 5%");if(String(raw.is_open_source??"0")!=="1")reasons.push("unverified source");if(flag("is_proxy"))reasons.push("proxy");if(flag("is_mintable"))reasons.push("mintable");const lp=Array.isArray(raw.lp_holders)?raw.lp_holders:[],locked=lp.reduce((s:number,x:any)=>s+(String(x.is_locked)==="1"?num(x.percent):0),0)>=.8;if(!locked)reasons.push("LP lock not verified");const hard=reasons.some(x=>["honeypot","cannot sell all","blacklist","hidden owner","selfdestruct","owner can change balances"].includes(x));return{ok:!hard,live:!hard&&buy<=.05&&sell<=.05&&String(raw.is_open_source??"0")==="1"&&!flag("is_proxy")&&!flag("is_mintable")&&locked,penalty:Math.min(70,reasons.length*12),reasons};}
+async function security(e:Env,c:Candidate){
+ const now=Math.floor(Date.now()/1000);
+ const cached=await e.DB.prepare("SELECT result_json FROM security_cache WHERE token_address=? AND checked_at>?").bind(c.address,now-300).first<any>();
+ if(cached?.result_json){try{return JSON.parse(cached.result_json);}catch{}}
+ const headers:Record<string,string>={accept:"application/json"};
+ if(e.GOPLUS_API_KEY)headers.authorization="Bearer "+e.GOPLUS_API_KEY;
+ const [gr,hr]=await Promise.all([
+  fetch("https://api.gopluslabs.io/api/v1/token_security/1?contract_addresses="+c.address,{headers}),
+  fetch("https://api.honeypot.is/v2/IsHoneypot?address="+c.address+"&chainID=1",{headers:{accept:"application/json"}})
+ ]);
+ if(!gr.ok)throw new Error("GoPlus security unavailable: "+gr.status);
+ const gj=await gr.json() as any,raw=gj.result?.[c.address.toLowerCase()]??gj.result?.[c.address];
+ if(!raw)throw new Error("GoPlus returned no token security record");
+ const hpStatus=hr.status;
+ let hp:any=null;
+ if(hr.ok)hp=await hr.json();
+ const reasons:string[]=[],flag=(k:string)=>String(raw[k]??"0")==="1";
+ for(const [k,label] of [["is_honeypot","honeypot"],["cannot_sell_all","cannot sell all"],["cannot_buy","buy blocked"],["is_blacklisted","blacklist"],["hidden_owner","hidden owner"],["selfdestruct","selfdestruct"],["owner_change_balance","owner can change balances"],["transfer_pausable","transfer can be paused"],["trading_cooldown","trading cooldown"],["slippage_modifiable","modifiable slippage"]])if(flag(k))reasons.push(label);
+ const buyTax=num(raw.buy_tax),sellTax=num(raw.sell_tax);
+ if(buyTax>.05||sellTax>.05)reasons.push("tax above 5%");
+ const verified=String(raw.is_open_source??"0")==="1";
+ if(!verified)reasons.push("unverified source");
+ if(flag("is_proxy"))reasons.push("upgradeable proxy");
+ if(flag("is_mintable"))reasons.push("mintable supply");
+ const lp=Array.isArray(raw.lp_holders)?raw.lp_holders:[],lpKnown=lp.length>0;
+ const lockedShare=lp.reduce((sum:number,x:any)=>sum+(String(x.is_locked)==="1"?num(x.percent):0),0);
+ const locked=lpKnown&&lockedShare>=.8;
+ if(lpKnown&&!locked)reasons.push("less than 80% LP verified locked");
+ if(!lpKnown)reasons.push("LP lock data unavailable; not treated as unlocked");
+ const holders=Array.isArray(raw.holders)?raw.holders:[];
+ const top10=holders.slice(0,10).reduce((sum:number,x:any)=>sum+num(x.percent),0);
+ if(top10>.7)reasons.push("top-ten holder concentration above 70%");
+ else if(top10>.5)reasons.push("top-ten holder concentration above 50%");
+ const hpAvailable=!!hp&&!!(hp.honeypotResult||hp.summary);
+ const hpHoneypot=hp?.honeypotResult?.isHoneypot===true;
+ const hpSimulationFailed=hpAvailable&&hp.simulationSuccess===false;
+ if(hpHoneypot)reasons.push("Honeypot.is buy/sell simulation flagged honeypot");
+ if(hpSimulationFailed)reasons.push("Honeypot.is simulation failed");
+ const hard=reasons.some(x=>["honeypot","cannot sell all","buy blocked","blacklist","hidden owner","selfdestruct","owner can change balances","Honeypot.is buy/sell simulation flagged honeypot","Honeypot.is simulation failed"].includes(x))||top10>.7;
+ const liveEligible=!hard&&verified&&buyTax<=.05&&sellTax<=.05&&!flag("is_proxy")&&!flag("is_mintable")&&hpAvailable&&hp.simulationSuccess!==false&&
+   (locked||( !lpKnown&&c.liquidity>=50000&&holders.length>=10&&top10<=.5));
+ const result={ok:!hard,live:liveEligible,penalty:Math.min(85,reasons.length*9+(hpAvailable?0:20)),reasons,top10HolderShare:top10,honeypotSimulation:hpAvailable?"available":("unavailable_"+hpStatus)};
+ await e.DB.prepare("INSERT INTO security_cache(token_address,result_json,checked_at) VALUES(?,?,?) ON CONFLICT(token_address) DO UPDATE SET result_json=excluded.result_json,checked_at=excluded.checked_at").bind(c.address,JSON.stringify(result),now).run();
+ return result;
+}
 function score(c:Candidate){const liq=Math.min(20,c.liquidity/1500),vol=Math.min(20,c.volume/500),chg=Math.max(0,Math.min(20,(c.change-2)*.45)),total=c.buys+c.sells,ratio=total?c.buys/total:0,pressure=Math.max(0,Math.min(20,(ratio-.45)*50)),activity=Math.min(10,total/8),age=c.age<=60?10:c.age<=1440?7:c.age<=43200?4:0;return Math.round(Math.min(100,liq+vol+chg+pressure+activity+age));}
 function exit(entry:number,now:number,high:number,opened:number,e:Env){const p=now/entry-1,peak=high/entry-1;if(p<=-val(e.STOP_LOSS_PCT,.12))return"stop_loss";if(p>=val(e.TAKE_PROFIT_PCT,.25))return"take_profit";if(peak>=val(e.TRAILING_ACTIVATION_PCT,.15)&&now<=high*(1-val(e.TRAILING_STOP_PCT,.12)))return"trailing_stop";if(Date.now()/1000-opened>=val(e.MAX_HOLD_MINUTES,120)*60)return"time_stop";return null;}
 async function record(e:Env,t:any){const now=Math.floor(Date.now()/1000),day=new Date().toISOString().slice(0,10);await e.DB.batch([e.DB.prepare("INSERT INTO trades(mode,token_address,symbol,side,amount_usdc,price_usd,token_quantity,gas_usd,fee_usdc,pnl_usdc,tx_hash,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(t.mode,t.address,t.symbol,t.side,t.amount,t.price,t.qty,t.gas,t.fee,t.pnl??null,t.tx??null,t.reason,now),...(t.side==="sell"?[e.DB.prepare("INSERT INTO daily_stats(day_utc,realized_pnl_usdc,trades_count,updated_at) VALUES(?,?,1,?) ON CONFLICT(day_utc) DO UPDATE SET realized_pnl_usdc=realized_pnl_usdc+excluded.realized_pnl_usdc,trades_count=trades_count+1,updated_at=excluded.updated_at").bind(day,t.pnl,now)]:[])]);}
