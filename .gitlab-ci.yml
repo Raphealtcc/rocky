@@ -1,0 +1,12 @@
+image: node:22-alpine
+
+stages:
+  - verify
+
+typecheck:
+  stage: verify
+  script:
+    - npm install --no-audit --no-fund
+    - npm run typecheck
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
