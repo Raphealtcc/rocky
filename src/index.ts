@@ -54,7 +54,7 @@ async function security(e:Env,c:Candidate){
  const locked=lpKnown&&lockedShare>=.8;
  if(lpKnown&&!locked)reasons.push("less than 80% LP verified locked");
  if(!lpKnown)reasons.push("LP lock data unavailable; not treated as unlocked");
- const holders=Array.isArray(raw.holders)?[...raw.holders].sort((a:any,b:any)=>num(b.percent)-num(a.percent)):[];
+ const excluded=new Set([c.pool.toLowerCase(),"0x0000000000000000000000000000000000000000","0x000000000000000000000000000000000000dead"]);const holders=Array.isArray(raw.holders)?raw.holders.filter((x:any)=>!excluded.has(String(x.address??"").toLowerCase())&&!/\b(pool|pair|lp token|liquidity)/i.test(String(x.tag??""))).sort((a:any,b:any)=>num(b.percent)-num(a.percent)):[];
  const top10=holders.slice(0,10).reduce((sum:number,x:any)=>sum+num(x.percent),0);
  if(top10>.7)reasons.push("top-ten holder concentration above 70%");
  else if(top10>.5)reasons.push("top-ten holder concentration above 50%");
