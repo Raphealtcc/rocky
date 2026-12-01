@@ -55,22 +55,28 @@ async function discoverDexPaprika():Promise<Candidate[]>{
   if(item.status!=="fulfilled")continue;
   const {pool:p,detail:d}=item.value;
   const tokens=Array.isArray(d.tokens)?d.tokens:[];
-  const baseId=String(d.base_token_id??"").toLowerCase();
-  const token=tokens.find((t:any)=>String(t.id??"").toLowerCase()===baseId)??tokens[0];
+  const baseId=String(d.base_token_id??"").toLowerCase(),zero="0x0000000000000000000000000000000000000000";
+  const updated=Date.parse(d.last_updated??d.price_time??"");
+  if(!updated||Date.now()-updated>10*60*1000)continue;
+  const token=tokens.filter((t:any)=>{
+   const id=String(t.id??"").toLowerCase(),cap=num(t.fdv??t.market_cap_usd);
+   return /^0x[a-f0-9]{40}$/.test(id)&&!stable.has(id)&&id!==zero&&cap>0&&cap<=1000000;
+  }).sort((a:any,b:any)=>num(a.fdv??a.market_cap_usd)-num(b.fdv??b.market_cap_usd))[0];
   if(!token)continue;
-  const address=String(token.id??"").toLowerCase();
-  if(!/^0x[a-f0-9]{40}$/.test(address)||stable.has(address))continue;
-  const cap=num(token.fdv??token.market_cap_usd);
-  if(cap<=0||cap>1000000)continue;
+  const address=String(token.id??"").toLowerCase(),isBase=address===baseId;
+  const cap=num(token.fdv??token.market_cap_usd),supply=num(token.total_supply)/Math.pow(10,num(token.decimals));
   const h=d["1h"]??{},m=d["5m"]??{},created=Date.parse(d.created_at??p.created_at??"");
-  const price=num(d.last_price_usd??d.last_price);
+  const invert=(x:number)=>x<=-99?0:(1/(1+x/100)-1)*100;
+  const price=isBase?num(d.last_price_usd??d.last_price):(supply>0?cap/supply:0);
   const liquidity=num(p.liquidity_usd);
   const c:Candidate={
    address,symbol:String(token.symbol??"UNKNOWN").slice(0,24),name:String(token.name??"Unknown").slice(0,64),
    pool:String(d.id??p.id),dex:String(d.dex_id??p.dex_id??"dexpaprika"),
    price,liquidity,volume:num(h.volume_usd)||num(p.volume_usd_24h)/24,
-   change:num(h.last_price_usd_change),change5:num(m.last_price_usd_change),
-   buys:num(h.buys),sells:num(h.sells),buys5:num(m.buys),sells5:num(m.sells),
+   change:isBase?num(h.last_price_usd_change):invert(num(h.last_price_usd_change)),
+   change5:isBase?num(m.last_price_usd_change):invert(num(m.last_price_usd_change)),
+   buys:isBase?num(h.buys):num(h.sells),sells:isBase?num(h.sells):num(h.buys),
+   buys5:isBase?num(m.buys):num(m.sells),sells5:isBase?num(m.sells):num(m.buys),
    age:created?(Date.now()-created)/60000:999999,marketCap:cap
   };
   if(!price||liquidity<=0)continue;
