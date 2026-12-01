@@ -488,25 +488,40 @@ async function telegramCommand(e:Env,message:any){
   if(command==="/positions"){
    const x=await e.DB.prepare("SELECT p.symbol,p.entry_price_usd,p.token_quantity,p.cost_usdc,p.opened_at,p.mode,(SELECT s.price_usd FROM price_snapshots s WHERE s.token_address=p.token_address ORDER BY s.captured_at DESC LIMIT 1) AS current_price,(SELECT s.captured_at FROM price_snapshots s WHERE s.token_address=p.token_address ORDER BY s.captured_at DESC LIMIT 1) AS price_updated_at FROM positions p WHERE p.status='open' ORDER BY p.opened_at DESC LIMIT 10").all<any>();
    const rows=x.results??[];
-   const priceText=(raw:any)=>{
-    const v=num(raw);if(!v)return "—";
-    const decimals=Math.min(14,Math.max(4,Math.ceil(-Math.log10(Math.abs(v)))+3));
-    return "$"+v.toFixed(decimals).replace(/0+$/,"").replace(/\.$/,"");
-   };
-   const signed=(v:number)=> (v>=0?"+":"−")+"$"+Math.abs(v).toFixed(4);
+   if(!rows.length){await reply("<b>📂 OPEN POSITIONS</b>\\n━━━━━━━━━━━━━━━━\\n<i>No open positions right now.</i>");return;}
    const now=Math.floor(Date.now()/1000);
-   const cards=rows.map((p:any)=>{
-    const fresh=!!p.current_price&&now-num(p.price_updated_at)<=180;
-    const value=fresh?num(p.token_quantity)*num(p.current_price):0;
-    const pnl=fresh?value-num(p.cost_usdc):0;
-    const pct=fresh&&num(p.cost_usdc)>0?pnl/num(p.cost_usdc)*100:0;
-    const age=fresh?Math.max(0,now-num(p.price_updated_at)):0;
-    const status=fresh?
-     "<b>"+signed(pnl)+" ("+(pct>=0?"+":"")+pct.toFixed(2)+"%)</b> · Value <b>$"+value.toFixed(4)+"</b>":
-     "⚠️ <b>Price unavailable or stale</b> · P/L hidden";
-    return (fresh?(pnl>=0?"🟢 ":"🔴 "):"⚪ ")+ "<b>"+escapeHtml(p.symbol)+"</b> · "+escapeHtml(String(p.mode).toUpperCase())+"\n"+status+"\nEntry "+priceText(p.entry_price_usd)+(fresh?" → Now "+priceText(p.current_price):"")+"\nSize "+money(p.cost_usdc)+" · Qty "+num(p.token_quantity).toFixed(2)+(fresh?" · "+age+"s ago":"");
-   });
-   await reply(rows.length?"<b>📂 OPEN POSITIONS ("+rows.length+")</b>\n━━━━━━━━━━━━━━━━\n"+cards.join("\n\n")+"\n━━━━━━━━━━━━━━━━\n<i>Unrealized P/L is an estimate before exit fees and slippage.</i>":"<b>📂 OPEN POSITIONS</b>\n\n<i>No open positions right now.</i>");
+   const priceText=(raw:any)=>{
+    const v=num(raw);if(!v)return "Unavailable";
+    const decimals=Math.min(14,Math.max(5,Math.ceil(-Math.log10(Math.abs(v)))+4));
+    return "$"+v.toFixed(decimals).replace(/0+$/,"").replace(/\\.$/,"");
+   };
+   await reply("<b>📂 OPEN POSITIONS · "+rows.length+" OPEN</b>\\n<i>Each position is shown separately for readability.</i>");
+   for(const p of rows){
+    const entry=num(p.entry_price_usd),qty=num(p.token_quantity),cost=num(p.cost_usdc);
+    const stamp=num(p.price_updated_at),age=stamp?Math.max(0,now-stamp):Number.MAX_SAFE_INTEGER;
+    const fresh=!!p.current_price&&age<=180;
+    const mark=fresh?num(p.current_price):0;
+    const value=fresh?qty*mark:0;
+    const pnl=fresh?value-cost:0;
+    const pct=fresh&&cost>0?pnl/cost*100:0;
+    const direction=fresh?(pnl>=0?"🟢":"🔴"):"⚪";
+    const pnlText=fresh?(pnl>=0?"+":"−")+"$"+Math.abs(pnl).toFixed(6):"Unavailable";
+    const pctText=fresh?(pct>=0?"+":"")+pct.toFixed(2)+"%":"Unavailable";
+    const freshness=fresh?age+"s ago":"No fresh mark (older than 180s or missing)";
+    const message=direction+" <b>"+escapeHtml(p.symbol)+" · "+escapeHtml(String(p.mode).toUpperCase())+"</b>\\n"+
+     "━━━━━━━━━━━━━━━━\\n"+
+     "<b>📈 UNREALIZED P/L</b>\\n"+
+     (fresh?"<b>"+pnlText+"  ("+pctText+")</b>":"⚠️ <b>"+pnlText+"</b>")+
+     "\\n\\n💰 <b>Position value:</b> "+(fresh?"$"+value.toFixed(6):"Unavailable")+
+     "\\n🎯 <b>Entry:</b> "+priceText(entry)+
+     "\\n📍 <b>Current price:</b> "+(fresh?priceText(mark):"Unavailable")+
+     "\\n💵 <b>Invested:</b> $"+cost.toFixed(4)+
+     "\\n🪙 <b>Token quantity:</b> "+qty.toLocaleString("en-US",{maximumFractionDigits:4})+
+     "\\n🕒 <b>Price updated:</b> "+freshness+
+     "\\n━━━━━━━━━━━━━━━━";
+    await reply(message);
+   }
+   await reply("<i>Mark-to-market estimate. P/L excludes exit fees, gas and slippage. Stale prices are not used to calculate P/L.</i>");
    return;
   }
   if(command==="/trades"){
