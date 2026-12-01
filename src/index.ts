@@ -14,7 +14,7 @@ const num=(x:any)=>Number.isFinite(Number(x))?Number(x):0;
 const val=(x:string|undefined,d:number)=>x&&Number.isFinite(Number(x))?Number(x):d;
 async function setting(e:Env,k:string,d:string){const x=await e.DB.prepare("SELECT value FROM bot_settings WHERE key=?").bind(k).first<{value:string}>();return x?.value??d;}
 async function set(e:Env,k:string,v:string){await e.DB.prepare("INSERT INTO bot_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP").bind(k,v).run();}
-async function notify(e:Env,t:string){if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID)return;const r=await fetch("https://api.telegram.org/bot"+e.TELEGRAM_ALERT_BOT_TOKEN+"/sendMessage",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:e.TELEGRAM_ALERT_CHAT_ID,text:t,disable_web_page_preview:true})});if(!r.ok)throw new Error("Telegram send failed: "+r.status);}
+async function notify(e:Env,t:string){const icon=/failed|error|unavailable|429/i.test(t)?"⚠️":"🛰️";await notifyHtml(e,icon+" <b>KINETIK SYSTEM</b>\n"+escapeHtml(t));}
 function escapeHtml(value:any){return String(value??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
 async function notifyHtml(e:Env,t:string){
  if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID)return;
