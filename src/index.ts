@@ -217,24 +217,7 @@ async function price(address:string,pool?:string){
   throw new Error("DexPaprika returned no USD price");
  }catch(err){throw new Error(dexError+"; "+String(err).slice(0,120));}
 }
- let dexError="no DEX Screener price";
- try{
-  const r=await fetch("https://api.dexscreener.com/latest/dex/tokens/"+address);
-  if(r.ok){
-   const j=await r.json() as any;
-   const p=(j.pairs??[]).filter((x:any)=>x.chainId==="ethereum"&&num(x.liquidity?.usd)>0).sort((a:any,b:any)=>num(b.liquidity?.usd)-num(a.liquidity?.usd))[0];
-   const v=num(p?.priceUsd);if(v>0)return v;
-   dexError="DEX Screener returned no liquid Ethereum pair";
-  }else dexError="DEX Screener "+r.status;
- }catch(err){dexError="DEX Screener "+String(err).slice(0,100);}
- try{
-  const r=await fetch("https://api.dexpaprika.com/networks/ethereum/tokens/"+address,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
-  if(!r.ok)throw new Error("DexPaprika "+r.status);
-  const j=await r.json() as any,v=num(j.summary?.price_usd??j.price_usd);
-  if(v>0)return v;
-  throw new Error("DexPaprika returned no USD price");
- }catch(err){throw new Error(dexError+"; "+String(err).slice(0,120));}
-}
+
 async function security(e:Env,c:Candidate){
  const now=Math.floor(Date.now()/1000);
  const cached=await e.DB.prepare("SELECT result_json FROM security_cache WHERE token_address=? AND checked_at>?").bind(c.address,now-300).first<any>();
