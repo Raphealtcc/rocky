@@ -300,11 +300,13 @@ async function security(e:Env,c:Candidate){
  if(hpHoneypot)reasons.push("Honeypot.is flagged honeypot");
  if(hpSimulationFailed)reasons.push("Honeypot.is simulation failed");
  const hard=reasons.some(x=>["honeypot","cannot sell all","buy blocked","blacklist","hidden owner","selfdestruct","owner can change balances","Honeypot.is flagged honeypot","Honeypot.is simulation failed"].includes(x))||top10>.8||(raw&&(buyTax>.15||sellTax>.15));
- const paperEvidence=!!raw||!!(hpAvailable&&hp.simulationSuccess===true);
+ const mode=await setting(e,"mode","paper");
+ const paperUnknownAllowed=mode==="paper"&&!raw&&!hpAvailable&&c.liquidity>=5000&&c.volume>=500&&c.buys>=2&&(c.buys+c.sells)>=4;
+ const paperEvidence=!!raw||!!(hpAvailable&&hp.simulationSuccess===true)||paperUnknownAllowed;
  const ok=!hard&&paperEvidence;
  const liveEligible=!hard&&!!raw&&String(raw.is_open_source??"0")==="1"&&buyTax<=.05&&sellTax<=.05&&!flag("is_proxy")&&!flag("is_mintable")&&!flag("transfer_pausable")&&!flag("trading_cooldown")&&!flag("slippage_modifiable")&&hpAvailable&&hp.simulationSuccess===true&&(locked||(!lpKnown&&c.liquidity>=50000&&holders.length>=10&&top10<=.5));
  if(!hpAvailable)reasons.push("Honeypot.is simulation unavailable");
- const result={ok,live:liveEligible,penalty:Math.min(20,(reasons.filter(x=>!x.includes("unavailable")).length*3)+(!raw?8:0)+(!hpAvailable?5:0)+(!lpKnown?1:0)),reasons,top10HolderShare:top10,honeypotSimulation:hpAvailable?"available":("unavailable_"+hpStatus)};
+ const result={ok,live:liveEligible,paperUnknownAllowed,penalty:Math.min(20,(reasons.filter(x=>!x.includes("unavailable")).length*3)+(!raw?8:0)+(!hpAvailable?5:0)+(!lpKnown?1:0)),reasons,top10HolderShare:top10,honeypotSimulation:hpAvailable?"available":("unavailable_"+hpStatus)};
  await e.DB.prepare("INSERT INTO security_cache(token_address,result_json,checked_at) VALUES(?,?,?) ON CONFLICT(token_address) DO UPDATE SET result_json=excluded.result_json,checked_at=excluded.checked_at").bind(c.address,JSON.stringify(result),now).run();
  return result;
 }
