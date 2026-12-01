@@ -254,8 +254,8 @@ async function telegramCommand(e:Env, message:any){
    await reply(rows.length?"LOW-CAP WATCHLIST (≤ $1m)\\n"+rows.map((p:any)=>p.symbol+" | cap $"+num(p.market_cap_usd).toFixed(0)+" | score "+num(p.momentum_score)).join("\\n"):"No verified low-cap tokens in the watchlist.");
    return;
   }
-  if(command==="/pause"){await set(e,"enabled","false");await reply("KINETIK paused. No new scans will be run.");return;}
-  if(command==="/resume"){await set(e,"mode","paper");await set(e,"kill_switch","true");await set(e,"enabled","true");await reply("KINETIK resumed in PAPER mode. Live trading remains locked.");return;}
+  if(command==="/pause"||command==="/stop"){await set(e,"enabled","false");await reply("KINETIK paused. No new scans will be run.");return;}
+  if(command==="/resume"||command==="/restart"){await set(e,"mode","paper");await set(e,"kill_switch","true");await set(e,"enabled","true");await reply("KINETIK resumed in PAPER mode. Live trading remains locked.");return;}
   if(command==="/paper"){await set(e,"mode","paper");await set(e,"kill_switch","true");await reply("Mode set to PAPER. Live trading remains locked.");return;}
   if(command==="/kill"){await set(e,"kill_switch","true");await set(e,"mode","paper");await set(e,"enabled","false");await reply("KILL SWITCH ON. Forced PAPER mode and paused the scanner.");return;}
   await reply("Unknown command. Send /help for the command list.");
@@ -264,7 +264,7 @@ async function telegramCommand(e:Env, message:any){
 async function pollTelegram(e:Env){
  if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID)return;
  const offset=Number(await setting(e,"telegram_update_offset","0"));
- const url="https://api.telegram.org/bot"+e.TELEGRAM_ALERT_BOT_TOKEN+"/getUpdates?timeout=0&allowed_updates=%5B%22message%22%5D"+(offset>0?"&offset="+(offset+1):"");
+ const base="https://api.telegram.org/bot"+e.TELEGRAM_ALERT_BOT_TOKEN+"/";\n const registered=await setting(e,"telegram_commands_registered","false");\n if(registered!=="true"){const menu=[{command:"start",description:"Show Kinetik command help"},{command:"help",description:"List all commands"},{command:"status",description:"Bot status and paper balance"},{command:"balance",description:"Paper balance and trade size"},{command:"positions",description:"Open positions"},{command:"trades",description:"Recent trades"},{command:"scans",description:"Recent scan results"},{command:"tokens",description:"Low-cap watchlist"},{command:"pause",description:"Pause scanning"},{command:"resume",description:"Resume paper scanning"},{command:"paper",description:"Force paper mode"},{command:"kill",description:"Emergency stop"}];const mr=await fetch(base+"setMyCommands",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({commands:menu})});if(!mr.ok)throw new Error("Telegram command menu registration failed: "+mr.status);const mj=await mr.json() as any;if(!mj.ok)throw new Error("Telegram command menu registration rejected");await set(e,"telegram_commands_registered","true");}\n const url=base+"getUpdates?timeout=0&allowed_updates=%5B%22message%22%5D"+(offset>0?"&offset="+(offset+1):"");
  const r=await fetch(url);if(!r.ok)throw new Error("Telegram getUpdates failed: "+r.status);
  const data=await r.json() as any;if(!data.ok||!Array.isArray(data.result))throw new Error("Telegram getUpdates returned invalid response");
  for(const update of data.result){await telegramCommand(e,update.message);await set(e,"telegram_update_offset",String(num(update.update_id)));}
