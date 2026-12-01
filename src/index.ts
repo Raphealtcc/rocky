@@ -190,4 +190,83 @@ async function run(e:Env){const now=Math.floor(Date.now()/1000),run=await e.DB.p
  if(mode==="paper"){const ai=await qwenReview(e,c,sec,s);if(ai&&!ai.approved){reject("qwen_rejected");continue;}}
  const livePrice=await price(c.address);if(Math.abs(livePrice/c.price-1)>.05){reject("price_moved_over_5_percent");continue;}c.price=livePrice;const amount=val(e.TRADE_SIZE_USDC,0.1),paperGas=val(e.PAPER_GAS_USD,0),paperBalance=Number(await setting(e,"paper_balance_usdc",String(val(e.PAPER_START_USDC,1))));if(mode==="paper"&&paperBalance<amount+paperGas){reject("insufficient_paper_balance");continue;}const live=mode==="live"?await liveBuy(e,c.address,amount):null,fee=mode==="paper"?amount*.003:0,qty=live?.quantity??Math.max(0,(amount-fee)/c.price),gas=live?.gasUsd??paperGas,tx=live?.tx??null;await e.DB.prepare("INSERT INTO positions(mode,token_address,symbol,pool_address,entry_price_usd,token_quantity,token_quantity_raw,cost_usdc,highest_price_usd,opened_at,status,entry_tx_hash) VALUES(?,?,?,?,?,?,?,?,?,?,'open',?)").bind(mode,c.address,c.symbol,c.pool,c.price,qty,live?.quantityRaw??null,amount+gas,c.price,now,tx).run();if(mode==="paper")await set(e,"paper_balance_usdc",String(paperBalance-amount-paperGas));await record(e,{mode,address:c.address,symbol:c.symbol,side:"buy",amount,price:c.price,qty,gas,fee,tx,reason:"momentum score "+s});await notify(e,"KINETIK "+mode.toUpperCase()+" BUY "+c.symbol+" | score "+s+"/100 | $"+amount+" USDC");bought++;if((open.results?.length??0)+bought>=val(e.MAX_OPEN_POSITIONS,2))break;}catch(err){errors++;errorNotes.push(c.symbol+": "+String(err).slice(0,160));}}
  }finally{await e.DB.prepare("UPDATE scan_runs SET completed_at=?,discovered=?,evaluated=?,entries=?,exits=?,errors=?,notes=? WHERE id=?").bind(Math.floor(Date.now()/1000),found,checked,bought,sold,errors,JSON.stringify({errors:errorNotes.slice(0,20),rejections:rejected}),id).run();}}
-export default {async fetch(r:Request,e:Env){const u=new URL(r.url);if(r.method==="GET"&&u.pathname==="/health")return json({ok:true,service:"kinetik-ethereum-meme-trader",chain:"ethereum"});if(r.method==="GET"&&u.pathname==="/api/status"){const p=await e.DB.prepare("SELECT * FROM positions WHERE status='open'").all();return json({mode:await setting(e,"mode","paper"),enabled:await setting(e,"enabled","true"),killSwitch:await setting(e,"kill_switch","true"),liveConfigured:!!(e.ETH_RPC_URL&&e.TRADING_PRIVATE_KEY&&e.ZEROX_API_KEY),openPositions:p.results??[],paperBalanceUsdc:Number(await setting(e,"paper_balance_usdc",String(val(e.PAPER_START_USDC,1)))),paperStartingBalanceUsdc:val(e.PAPER_START_USDC,1),paperTradeSizeUsdc:val(e.TRADE_SIZE_USDC,0.1),qwenDailyUsage:await e.DB.prepare("SELECT calls,input_tokens,output_tokens,last_reviewed_at FROM qwen_daily_usage WHERE day_utc=?").bind(new Date().toISOString().slice(0,10)).first<any>()});}if(r.method==="GET"&&u.pathname==="/api/positions"){const p=await e.DB.prepare("SELECT * FROM positions ORDER BY opened_at DESC LIMIT 100").all();return json(p.results??[]);}if(r.method==="GET"&&u.pathname==="/api/scans"){const x=await e.DB.prepare("SELECT id,started_at,completed_at,discovered,evaluated,entries,exits,errors,notes FROM scan_runs ORDER BY id DESC LIMIT 50").all();return json(x.results??[]);}if(r.method==="GET"&&u.pathname==="/api/tokens"){const x=await e.DB.prepare("SELECT address,symbol,name,last_price_usd,momentum_score,security_status,market_cap_usd,market_cap_band,last_seen_at,security_json FROM tokens ORDER BY last_seen_at DESC LIMIT 100").all();return json(x.results??[]);}if(r.method==="GET"&&u.pathname==="/api/dashboard"){const [scans,tokens,positions,trades,bands]=await Promise.all([e.DB.prepare("SELECT * FROM scan_runs ORDER BY id DESC LIMIT 20").all(),e.DB.prepare("SELECT address,symbol,name,last_price_usd,momentum_score,security_status,market_cap_usd,market_cap_band,last_seen_at,security_json FROM tokens ORDER BY last_seen_at DESC LIMIT 30").all(),e.DB.prepare("SELECT * FROM positions ORDER BY opened_at DESC LIMIT 50").all(),e.DB.prepare("SELECT * FROM trades ORDER BY created_at DESC LIMIT 50").all(),e.DB.prepare("SELECT market_cap_band,COUNT(*) count FROM tokens GROUP BY market_cap_band").all()]);return json({status:{mode:await setting(e,"mode","paper"),enabled:await setting(e,"enabled","true"),killSwitch:await setting(e,"kill_switch","true"),paperBalanceUsdc:Number(await setting(e,"paper_balance_usdc",String(val(e.PAPER_START_USDC,1)))),startingBalanceUsdc:val(e.PAPER_START_USDC,1),tradeSizeUsdc:val(e.TRADE_SIZE_USDC,.1),qwenDailyUsage:await e.DB.prepare("SELECT calls,input_tokens,output_tokens,last_reviewed_at FROM qwen_daily_usage WHERE day_utc=?").bind(new Date().toISOString().slice(0,10)).first<any>()},scans:scans.results??[],tokens:tokens.results??[],positions:positions.results??[],trades:trades.results??[],marketCapBands:bands.results??[]});}if(r.method==="GET"&&u.pathname==="/api/trades"){const t=await e.DB.prepare("SELECT * FROM trades ORDER BY created_at DESC LIMIT 50").all();return json(t.results??[]);}if(r.method==="POST"&&u.pathname==="/api/mode"){const b=await r.json() as any;if(b.mode!=="paper"&&b.mode!=="live")return json({error:"mode must be paper or live"},400);if(b.mode==="live"&&(e.LIVE_TRADING_ENABLED!=="true"||e.LIVE_KILL_SWITCH!=="false"||!e.ETH_RPC_URL||!e.TRADING_PRIVATE_KEY||!e.ZEROX_API_KEY))return json({error:"Live mode locked; configure secrets and open both environment safety gates"},423);await set(e,"kill_switch",b.mode==="live"?"false":"true");await set(e,"mode",b.mode);return json({ok:true,mode:b.mode});}if(r.method==="POST"&&u.pathname==="/api/kill-switch"){await set(e,"kill_switch","true");await set(e,"mode","paper");return json({ok:true,mode:"paper",killSwitch:true});}if(r.method==="POST"&&u.pathname==="/api/pause"){await set(e,"enabled","false");return json({ok:true,enabled:false});}if(r.method==="POST"&&u.pathname==="/api/resume"){await set(e,"enabled","true");return json({ok:true,enabled:true});}return json({error:"Not found"},404);},async scheduled(_c:ScheduledController,e:Env,ctx:ExecutionContext){ctx.waitUntil(run(e).catch(x=>notify(e,"KINETIK cycle failed: "+String(x).slice(0,200))));}};
+
+const TELEGRAM_HELP = [
+ "KINETIK commands:",
+ "/status - bot mode, state and paper balance",
+ "/balance - paper balance and trade size",
+ "/positions - currently open positions",
+ "/trades - recent trade history",
+ "/scans - latest scan results",
+ "/tokens - latest discovered low-cap tokens",
+ "/pause - pause new scans",
+ "/resume - resume paper scanning",
+ "/paper - force paper mode",
+ "/kill - force paper mode and enable the live kill switch",
+ "/help - show this list",
+ "",
+ "Live trading cannot be enabled from Telegram."
+].join("\\n");
+async function telegramCommand(e:Env, message:any){
+ if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID)return;
+ const chat=String(message?.chat?.id??"");
+ if(!chat||chat!==String(e.TELEGRAM_ALERT_CHAT_ID))return;
+ const raw=String(message?.text??"").trim();
+ if(!raw.startsWith("/"))return;
+ const command=raw.split(/\\s+/)[0].split("@")[0].toLowerCase();
+ const reply=async(text:string)=>notify(e,text);
+ try{
+  if(command==="/start"||command==="/help"){await reply(TELEGRAM_HELP);return;}
+  if(command==="/status"){
+   const mode=await setting(e,"mode","paper"),enabled=await setting(e,"enabled","true"),kill=await setting(e,"kill_switch","true");
+   const open=await e.DB.prepare("SELECT COUNT(*) n FROM positions WHERE status='open'").first<any>();
+   const bal=Number(await setting(e,"paper_balance_usdc","1"));
+   await reply("KINETIK STATUS\\nMode: "+mode+"\\nScanner: "+(enabled==="true"?"RUNNING":"PAUSED")+"\\nLive kill switch: "+(kill==="true"?"ON":"OFF")+"\\nOpen positions: "+num(open?.n)+"\\nPaper balance: $"+bal.toFixed(4)+" USDC");
+   return;
+  }
+  if(command==="/balance"){
+   const bal=Number(await setting(e,"paper_balance_usdc","1"));
+   await reply("Paper balance: $"+bal.toFixed(4)+" USDC\\nStarting balance: $"+val(e.PAPER_START_USDC,1).toFixed(2)+"\\nTrade size: $"+val(e.TRADE_SIZE_USDC,.1).toFixed(2));
+   return;
+  }
+  if(command==="/positions"){
+   const x=await e.DB.prepare("SELECT symbol,entry_price_usd,token_quantity,cost_usdc,opened_at,mode FROM positions WHERE status='open' ORDER BY opened_at DESC LIMIT 10").all<any>();
+   const rows=x.results??[];
+   await reply(rows.length?"OPEN POSITIONS\\n"+rows.map((p:any)=>p.symbol+" | "+p.mode+" | entry $"+num(p.entry_price_usd)+" | cost $"+num(p.cost_usdc).toFixed(3)).join("\\n"):"No open positions.");
+   return;
+  }
+  if(command==="/trades"){
+   const x=await e.DB.prepare("SELECT symbol,side,amount_usdc,pnl_usdc,reason FROM trades ORDER BY created_at DESC LIMIT 8").all<any>();
+   const rows=x.results??[];
+   await reply(rows.length?"RECENT TRADES\\n"+rows.map((p:any)=>p.side.toUpperCase()+" "+p.symbol+" | $"+num(p.amount_usdc).toFixed(3)+(p.pnl_usdc==null?"":" | P/L $"+num(p.pnl_usdc).toFixed(3))).join("\\n"):"No trades recorded.");
+   return;
+  }
+  if(command==="/scans"){
+   const x=await e.DB.prepare("SELECT started_at,discovered,evaluated,entries,exits,errors,notes FROM scan_runs ORDER BY id DESC LIMIT 5").all<any>();
+   const rows=x.results??[];
+   await reply(rows.length?"LATEST SCANS\\n"+rows.map((p:any)=>new Date(num(p.started_at)*1000).toISOString()+" | found "+num(p.discovered)+" | checked "+num(p.evaluated)+" | buys "+num(p.entries)+" | sells "+num(p.exits)+" | errors "+num(p.errors)).join("\\n"):"No scans recorded.");
+   return;
+  }
+  if(command==="/tokens"){
+   const x=await e.DB.prepare("SELECT symbol,market_cap_usd,momentum_score,last_price_usd FROM tokens WHERE market_cap_usd>0 AND market_cap_usd<=1000000 ORDER BY last_seen_at DESC LIMIT 10").all<any>();
+   const rows=x.results??[];
+   await reply(rows.length?"LOW-CAP WATCHLIST (≤ $1m)\\n"+rows.map((p:any)=>p.symbol+" | cap $"+num(p.market_cap_usd).toFixed(0)+" | score "+num(p.momentum_score)).join("\\n"):"No verified low-cap tokens in the watchlist.");
+   return;
+  }
+  if(command==="/pause"){await set(e,"enabled","false");await reply("KINETIK paused. No new scans will be run.");return;}
+  if(command==="/resume"){await set(e,"mode","paper");await set(e,"kill_switch","true");await set(e,"enabled","true");await reply("KINETIK resumed in PAPER mode. Live trading remains locked.");return;}
+  if(command==="/paper"){await set(e,"mode","paper");await set(e,"kill_switch","true");await reply("Mode set to PAPER. Live trading remains locked.");return;}
+  if(command==="/kill"){await set(e,"kill_switch","true");await set(e,"mode","paper");await set(e,"enabled","false");await reply("KILL SWITCH ON. Forced PAPER mode and paused the scanner.");return;}
+  await reply("Unknown command. Send /help for the command list.");
+ }catch(err){await reply("Command failed: "+String(err).slice(0,180)).catch(()=>{});}
+}
+async function pollTelegram(e:Env){
+ if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID)return;
+ const offset=Number(await setting(e,"telegram_update_offset","0"));
+ const url="https://api.telegram.org/bot"+e.TELEGRAM_ALERT_BOT_TOKEN+"/getUpdates?timeout=0&allowed_updates=%5B%22message%22%5D"+(offset>0?"&offset="+(offset+1):"");
+ const r=await fetch(url);if(!r.ok)throw new Error("Telegram getUpdates failed: "+r.status);
+ const data=await r.json() as any;if(!data.ok||!Array.isArray(data.result))throw new Error("Telegram getUpdates returned invalid response");
+ for(const update of data.result){await telegramCommand(e,update.message);await set(e,"telegram_update_offset",String(num(update.update_id)));}
+}
+
+export default {async fetch(r:Request,e:Env){const u=new URL(r.url);if(r.method==="GET"&&u.pathname==="/health")return json({ok:true,service:"kinetik-ethereum-meme-trader",chain:"ethereum"});if(r.method==="GET"&&u.pathname==="/api/status"){const p=await e.DB.prepare("SELECT * FROM positions WHERE status='open'").all();return json({mode:await setting(e,"mode","paper"),enabled:await setting(e,"enabled","true"),killSwitch:await setting(e,"kill_switch","true"),liveConfigured:!!(e.ETH_RPC_URL&&e.TRADING_PRIVATE_KEY&&e.ZEROX_API_KEY),openPositions:p.results??[],paperBalanceUsdc:Number(await setting(e,"paper_balance_usdc",String(val(e.PAPER_START_USDC,1)))),paperStartingBalanceUsdc:val(e.PAPER_START_USDC,1),paperTradeSizeUsdc:val(e.TRADE_SIZE_USDC,0.1),qwenDailyUsage:await e.DB.prepare("SELECT calls,input_tokens,output_tokens,last_reviewed_at FROM qwen_daily_usage WHERE day_utc=?").bind(new Date().toISOString().slice(0,10)).first<any>()});}if(r.method==="GET"&&u.pathname==="/api/positions"){const p=await e.DB.prepare("SELECT * FROM positions ORDER BY opened_at DESC LIMIT 100").all();return json(p.results??[]);}if(r.method==="GET"&&u.pathname==="/api/scans"){const x=await e.DB.prepare("SELECT id,started_at,completed_at,discovered,evaluated,entries,exits,errors,notes FROM scan_runs ORDER BY id DESC LIMIT 50").all();return json(x.results??[]);}if(r.method==="GET"&&u.pathname==="/api/tokens"){const x=await e.DB.prepare("SELECT address,symbol,name,last_price_usd,momentum_score,security_status,market_cap_usd,market_cap_band,last_seen_at,security_json FROM tokens ORDER BY last_seen_at DESC LIMIT 100").all();return json(x.results??[]);}if(r.method==="GET"&&u.pathname==="/api/dashboard"){const [scans,tokens,positions,trades,bands]=await Promise.all([e.DB.prepare("SELECT * FROM scan_runs ORDER BY id DESC LIMIT 20").all(),e.DB.prepare("SELECT address,symbol,name,last_price_usd,momentum_score,security_status,market_cap_usd,market_cap_band,last_seen_at,security_json FROM tokens ORDER BY last_seen_at DESC LIMIT 30").all(),e.DB.prepare("SELECT * FROM positions ORDER BY opened_at DESC LIMIT 50").all(),e.DB.prepare("SELECT * FROM trades ORDER BY created_at DESC LIMIT 50").all(),e.DB.prepare("SELECT market_cap_band,COUNT(*) count FROM tokens GROUP BY market_cap_band").all()]);return json({status:{mode:await setting(e,"mode","paper"),enabled:await setting(e,"enabled","true"),killSwitch:await setting(e,"kill_switch","true"),paperBalanceUsdc:Number(await setting(e,"paper_balance_usdc",String(val(e.PAPER_START_USDC,1)))),startingBalanceUsdc:val(e.PAPER_START_USDC,1),tradeSizeUsdc:val(e.TRADE_SIZE_USDC,.1),qwenDailyUsage:await e.DB.prepare("SELECT calls,input_tokens,output_tokens,last_reviewed_at FROM qwen_daily_usage WHERE day_utc=?").bind(new Date().toISOString().slice(0,10)).first<any>()},scans:scans.results??[],tokens:tokens.results??[],positions:positions.results??[],trades:trades.results??[],marketCapBands:bands.results??[]});}if(r.method==="GET"&&u.pathname==="/api/trades"){const t=await e.DB.prepare("SELECT * FROM trades ORDER BY created_at DESC LIMIT 50").all();return json(t.results??[]);}if(r.method==="POST"&&u.pathname==="/api/mode"){const b=await r.json() as any;if(b.mode!=="paper"&&b.mode!=="live")return json({error:"mode must be paper or live"},400);if(b.mode==="live"&&(e.LIVE_TRADING_ENABLED!=="true"||e.LIVE_KILL_SWITCH!=="false"||!e.ETH_RPC_URL||!e.TRADING_PRIVATE_KEY||!e.ZEROX_API_KEY))return json({error:"Live mode locked; configure secrets and open both environment safety gates"},423);await set(e,"kill_switch",b.mode==="live"?"false":"true");await set(e,"mode",b.mode);return json({ok:true,mode:b.mode});}if(r.method==="POST"&&u.pathname==="/api/kill-switch"){await set(e,"kill_switch","true");await set(e,"mode","paper");return json({ok:true,mode:"paper",killSwitch:true});}if(r.method==="POST"&&u.pathname==="/api/pause"){await set(e,"enabled","false");return json({ok:true,enabled:false});}if(r.method==="POST"&&u.pathname==="/api/resume"){await set(e,"enabled","true");return json({ok:true,enabled:true});}return json({error:"Not found"},404);},async scheduled(_c:ScheduledController,e:Env,ctx:ExecutionContext){ctx.waitUntil((async()=>{await pollTelegram(e).catch(x=>notify(e,"KINETIK Telegram polling failed: "+String(x).slice(0,160)).catch(()=>{}));await run(e).catch(x=>notify(e,"KINETIK cycle failed: "+String(x).slice(0,200)).catch(()=>{}));})());}};
