@@ -168,7 +168,9 @@ async function discover(e:Env):Promise<Candidate[]>{
   }
   const candidates=[...out.values()].sort((a,b)=>b.volume-a.volume).slice(0,25);
   try{const mr=await fetch("https://api.dexscreener.com/tokens/v1/ethereum/"+candidates.map(x=>x.address).join(","),{headers});if(mr.ok){const mp=await mr.json() as any[],byAddress=new Map(candidates.map(x=>[x.address,x]));for(const pair of Array.isArray(mp)?mp:[]){const token=String(pair.baseToken?.address??"").toLowerCase(),candidate=byAddress.get(token),cap=num(pair.marketCap??pair.fdv);if(candidate&&cap>candidate.marketCap)candidate.marketCap=cap;}}}catch{}
-  const lowCaps=candidates.filter(c=>c.marketCap>0&&c.marketCap<=1000000);
+  const paprikaCandidates=await discoverDexPaprika().catch(()=>[]);
+  for(const candidate of paprikaCandidates){const old=out.get(candidate.address);if(!old||candidate.volume>old.volume)out.set(candidate.address,candidate);}
+  const lowCaps=[...out.values()].filter(c=>c.marketCap>0&&c.marketCap<=1000000).sort((a,b)=>b.volume-a.volume).slice(0,60);
   if(cached?.last_error)await notify(e,"KINETIK feed recovered: GeckoTerminal discovery is responding again. Low-cap scanner resumed.").catch(()=>{});
   await e.DB.prepare("INSERT INTO discovery_cache(id,payload_json,fetched_at,retry_after,failure_count,last_error) VALUES(1,?,?,0,0,NULL) ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json,fetched_at=excluded.fetched_at,retry_after=0,failure_count=0,last_error=NULL")
    .bind(JSON.stringify(lowCaps),now).run();
