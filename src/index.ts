@@ -28,9 +28,9 @@ async function discoverDexPaprika():Promise<Candidate[]>{
  const base="https://api.dexpaprika.com/networks/ethereum/pools/search";
  const since=Math.floor(Date.now()/1000)-30*86400;
  const urls=[
-  base+"?volume_usd_24h_min=100&order_by=volume_usd_24h&sort=desc&limit=20",
-  base+"?price_change_percentage_1h_min=-5&order_by=price_change_percentage_1h&sort=desc&limit=20",
-  base+"?created_after="+since+"&order_by=created_at&sort=desc&limit=20"
+  base+"?liquidity_usd_min=1500&liquidity_usd_max=500000&volume_usd_24h_min=100&txns_24h_min=2&order_by=volume_usd_24h&sort=desc&limit=20",
+  base+"?liquidity_usd_min=1500&liquidity_usd_max=500000&txns_24h_min=2&price_change_percentage_1h_min=-8&order_by=price_change_percentage_1h&sort=desc&limit=20",
+  base+"?liquidity_usd_min=1500&liquidity_usd_max=500000&txns_24h_min=2&created_after="+since+"&order_by=created_at&sort=desc&limit=20"
  ];
  const lists=await Promise.allSettled(urls.map(async url=>{
   const r=await fetch(url,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
@@ -38,8 +38,12 @@ async function discoverDexPaprika():Promise<Candidate[]>{
   const j=await r.json() as any;return Array.isArray(j.results)?j.results:[];
  }));
  const pools=new Map<string,any>();
- for(const x of lists)if(x.status==="fulfilled")for(const p of x.value)if(p?.id&&String(p.id).startsWith("0x"))pools.set(String(p.id).toLowerCase(),p);
- const ranked=[...pools.values()].sort((a,b)=>num(b.volume_usd_24h)-num(a.volume_usd_24h)||num(b.transactions_24h)-num(a.transactions_24h)).slice(0,8);
+ for(let i=0;i<lists.length;i++){
+  const x=lists[i];if(x.status!=="fulfilled")continue;
+  const take=i===2?2:3;
+  for(const p of x.value.slice(0,take))if(p?.id&&String(p.id).startsWith("0x")&&!pools.has(String(p.id).toLowerCase()))pools.set(String(p.id).toLowerCase(),p);
+ }
+ const ranked=[...pools.values()].slice(0,8);
  const stable=new Set(["0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2","0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48","0xdac17f958d2ee523a2206206994597c13d831ec7","0x6b175474e89094c44da98b954eedeac495271d0f"]);
  const details=await Promise.allSettled(ranked.map(async p=>{
   const r=await fetch("https://api.dexpaprika.com/networks/ethereum/pools/"+p.id,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
@@ -183,7 +187,36 @@ async function discover(e:Env):Promise<Candidate[]>{
   throw err;
  }
 }
-async function price(address:string){
+async function price(address:string,pool?:string){
+ let dexError="no DEX Screener price";
+ try{
+  const r=await fetch("https://api.dexscreener.com/token-pairs/v1/ethereum/"+address);
+  if(r.ok){
+   const pairs=await r.json() as any[];
+   const p=(Array.isArray(pairs)?pairs:[]).filter((x:any)=>x.chainId==="ethereum"&&num(x.liquidity?.usd)>0).sort((a:any,b:any)=>num(b.liquidity?.usd)-num(a.liquidity?.usd))[0];
+   const v=num(p?.priceUsd);if(v>0)return v;
+   dexError="DEX Screener returned no liquid Ethereum pair";
+  }else dexError="DEX Screener "+r.status;
+ }catch(err){dexError="DEX Screener "+String(err).slice(0,100);}
+ if(pool&&/^0x[a-f0-9]{40}$/i.test(pool)){
+  try{
+   const r=await fetch("https://api.dexpaprika.com/networks/ethereum/pools/"+pool,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
+   if(!r.ok)throw new Error("DexPaprika pool "+r.status);
+   const j=await r.json() as any,updated=Date.parse(j.price_time??j.last_updated??"");
+   if(!updated||Date.now()-updated>10*60*1000)throw new Error("DexPaprika pool price is stale");
+   const v=num(j.last_price_usd??j.last_price);if(v>0)return v;
+   throw new Error("DexPaprika pool has no USD price");
+  }catch(err){dexError+="; "+String(err).slice(0,100);}
+ }
+ try{
+  const r=await fetch("https://api.dexpaprika.com/networks/ethereum/tokens/"+address,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
+  if(!r.ok)throw new Error("DexPaprika token "+r.status);
+  const j=await r.json() as any,updated=Date.parse(j.last_updated??"");
+  if(!updated||Date.now()-updated>10*60*1000)throw new Error("DexPaprika token price is stale");
+  const v=num(j.summary?.price_usd??j.price_usd);if(v>0)return v;
+  throw new Error("DexPaprika returned no USD price");
+ }catch(err){throw new Error(dexError+"; "+String(err).slice(0,120));}
+}
  let dexError="no DEX Screener price";
  try{
   const r=await fetch("https://api.dexscreener.com/latest/dex/tokens/"+address);
