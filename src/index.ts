@@ -488,10 +488,25 @@ async function telegramCommand(e:Env,message:any){
   if(command==="/positions"){
    const x=await e.DB.prepare("SELECT p.symbol,p.entry_price_usd,p.token_quantity,p.cost_usdc,p.opened_at,p.mode,(SELECT s.price_usd FROM price_snapshots s WHERE s.token_address=p.token_address ORDER BY s.captured_at DESC LIMIT 1) AS current_price,(SELECT s.captured_at FROM price_snapshots s WHERE s.token_address=p.token_address ORDER BY s.captured_at DESC LIMIT 1) AS price_updated_at FROM positions p WHERE p.status='open' ORDER BY p.opened_at DESC LIMIT 10").all<any>();
    const rows=x.results??[];
-   const priceText=(v:any)=>"$"+num(v).toFixed(10);
+   const priceText=(raw:any)=>{
+    const v=num(raw);if(!v)return "—";
+    const decimals=Math.min(14,Math.max(4,Math.ceil(-Math.log10(Math.abs(v)))+3));
+    return "$"+v.toFixed(decimals).replace(/0+$/,"").replace(/\\.$/,"");
+   };
    const signed=(v:number)=> (v>=0?"+":"−")+"$"+Math.abs(v).toFixed(4);
    const now=Math.floor(Date.now()/1000);
-   await reply(rows.length?"<b>📂 OPEN POSITIONS · LIVE MARK</b>\\n━━━━━━━━━━━━━━━━\\n"+rows.map((p:any)=>{const fresh=!!p.current_price&&now-num(p.price_updated_at)<=180;const value=fresh?num(p.token_quantity)*num(p.current_price):0;const pnl=fresh?value-num(p.cost_usdc):0;const pct=fresh&&num(p.cost_usdc)>0?pnl/num(p.cost_usdc)*100:0;const age=fresh?Math.max(0,now-num(p.price_updated_at)):0;return (pnl>=0?"🟢 ":"🔴 ")+ "<b>"+escapeHtml(p.symbol)+"</b> · "+escapeHtml(String(p.mode).toUpperCase())+"\\nEntry: <code>"+priceText(p.entry_price_usd)+"</code>\\n"+(fresh?"Now: <code>"+priceText(p.current_price)+"</code>\\nValue: <b>$"+value.toFixed(4)+"</b>\\nUnrealized P/L: <b>"+signed(pnl)+" ("+(pct>=0?"+":"")+pct.toFixed(2)+"%)</b>\\nUpdated: "+age+"s ago":"⚠️ Current price unavailable or stale; P/L not shown") +"\\nSize: "+money(p.cost_usdc)+" · Qty: "+num(p.token_quantity).toFixed(2);}).join("\\n\\n")+"\\n━━━━━━━━━━━━━━━━\\n<i>Mark-to-market estimate; excludes exit fees/slippage.</i>":"<b>📂 OPEN POSITIONS</b>\\n\\n<i>No open positions right now.</i>");
+   const cards=rows.map((p:any)=>{
+    const fresh=!!p.current_price&&now-num(p.price_updated_at)<=180;
+    const value=fresh?num(p.token_quantity)*num(p.current_price):0;
+    const pnl=fresh?value-num(p.cost_usdc):0;
+    const pct=fresh&&num(p.cost_usdc)>0?pnl/num(p.cost_usdc)*100:0;
+    const age=fresh?Math.max(0,now-num(p.price_updated_at)):0;
+    const status=fresh?
+     "<b>"+signed(pnl)+" ("+(pct>=0?"+":"")+pct.toFixed(2)+"%)</b> · Value <b>$"+value.toFixed(4)+"</b>":
+     "⚠️ <b>Price unavailable or stale</b> · P/L hidden";
+    return (fresh?(pnl>=0?"🟢 ":"🔴 "):"⚪ ")+ "<b>"+escapeHtml(p.symbol)+"</b> · "+escapeHtml(String(p.mode).toUpperCase())+"\\n"+status+"\\nEntry "+priceText(p.entry_price_usd)+(fresh?" → Now "+priceText(p.current_price):"")+"\\nSize "+money(p.cost_usdc)+" · Qty "+num(p.token_quantity).toFixed(2)+(fresh?" · "+age+"s ago":"");
+   });
+   await reply(rows.length?"<b>📂 OPEN POSITIONS ("+rows.length+")</b>\\n━━━━━━━━━━━━━━━━\\n"+cards.join("\\n\\n")+"\\n━━━━━━━━━━━━━━━━\\n<i>Unrealized P/L is an estimate before exit fees and slippage.</i>":"<b>📂 OPEN POSITIONS</b>\\n\\n<i>No open positions right now.</i>");
    return;
   }
   if(command==="/trades"){
