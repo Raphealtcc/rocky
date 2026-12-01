@@ -14,14 +14,8 @@ Endpoints: GET /health (public); GET /api/status; GET /api/trades; POST /api/mod
 
 Apply migrations/0002_trading.sql and migrations/0003_security_cache.sql before deploying. The live adapter is present in src/live.ts but stays locked until the required secrets and environment gates are configured. The existing CielAgent Durable Object is retained as a compatibility shell because its namespace contains stored data; it is not used by the trading strategy.
 
-## Cloudflare Workers Builds (GitLab)
+## Cloudflare Workers Builds (GitHub)
 
-The Kinetik Worker is intended to build from this GitLab repository. In Cloudflare, open Workers & Pages → Kinetik → Settings → Builds → Connect, then select GitLab project leno3z4rrrri/kinetik and branch main.
+The Kinetik Worker is connected to the GitHub repository `Raphealtcc/rocky`, branch `main`, through Cloudflare Workers Builds. Production builds run `npm install --no-audit --no-fund && npm run typecheck` before `npx wrangler deploy`. Preview builds upload an immutable Worker version without promoting it to production. Keep secrets in Cloudflare Worker settings; never commit them to GitHub.
 
-Recommended first build settings:
-- Root directory: /
-- Build command: npm install --no-audit --no-fund && npm run typecheck
-- Deploy command for the first validation: npx wrangler versions upload (uploads an immutable version without promoting it to production)
-- Preview command: npx wrangler preview
-
-After the preview build passes and the Worker is tested, change the deploy command to npx wrangler deploy to promote future main-branch commits. This native Cloudflare build path avoids depending on the exhausted GitLab shared-runner quota.
+Before enabling live trading, verify the deployed paper workflow, apply all D1 migrations, configure the Telegram bot secrets, and complete a wallet/gas preflight. Live trading remains disabled by default.
