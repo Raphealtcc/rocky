@@ -15,6 +15,39 @@ async function setting(e:Env,k:string,d:string){const x=await e.DB.prepare("SELE
 async function set(e:Env,k:string,v:string){await e.DB.prepare("INSERT INTO bot_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP").bind(k,v).run();}
 async function notify(e:Env,t:string){if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID)return;const r=await fetch("https://api.telegram.org/bot"+e.TELEGRAM_ALERT_BOT_TOKEN+"/sendMessage",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:e.TELEGRAM_ALERT_CHAT_ID,text:t,disable_web_page_preview:true})});if(!r.ok)throw new Error("Telegram send failed: "+r.status);}
 function addr(id:string){return id.includes("_")?id.slice(id.indexOf("_")+1):id;}
+
+async function discoverDexScreener(e:Env):Promise<Candidate[]>{
+ const headers={accept:"application/json","user-agent":"KinetikPaperTrader/2.1"};
+ const [profilesRes,boostsRes]=await Promise.all([
+  fetch("https://api.dexscreener.com/token-profiles/latest/v1",{headers}),
+  fetch("https://api.dexscreener.com/token-boosts/latest/v1",{headers})
+ ]);
+ if(!profilesRes.ok)throw new Error("DEX Screener profiles "+profilesRes.status);
+ if(!boostsRes.ok)throw new Error("DEX Screener boosts "+boostsRes.status);
+ const [profiles,boosts]=await Promise.all([profilesRes.json(),boostsRes.json()]) as any[];
+ const addresses=[...new Set([...(Array.isArray(profiles)?profiles:[]),...(Array.isArray(boosts)?boosts:[])]
+  .filter((x:any)=>String(x.chainId).toLowerCase()==="ethereum"&&/^0x[a-fA-F0-9]{40}$/.test(String(x.tokenAddress??"")))
+  .map((x:any)=>String(x.tokenAddress).toLowerCase()))].slice(0,30);
+ if(!addresses.length)return [];
+ const pairsRes=await fetch("https://api.dexscreener.com/tokens/v1/ethereum/"+addresses.join(","),{headers});
+ if(!pairsRes.ok)throw new Error("DEX Screener token pairs "+pairsRes.status);
+ const pairs=await pairsRes.json() as any[];
+ const now=Date.now(),out=new Map<string,Candidate>();
+ for(const p of Array.isArray(pairs)?pairs:[]){
+  if(String(p.chainId).toLowerCase()!=="ethereum")continue;
+  const token=String(p.baseToken?.address??"").toLowerCase();
+  if(!addresses.includes(token))continue;
+  const price=num(p.priceUsd),liquidity=num(p.liquidity?.usd);
+  if(!/^0x[a-f0-9]{40}$/.test(token)||!price||!p.baseToken)continue;
+  const tx=p.txns??{},tx1=tx.h1??{},tx5=tx.m5??{},created=num(p.pairCreatedAt);
+  const c:Candidate={address:token,symbol:String(p.baseToken.symbol??"UNKNOWN").slice(0,24),name:String(p.baseToken.name??"Unknown").slice(0,64),pool:String(p.pairAddress??""),dex:String(p.dexId??"unknown"),price,liquidity,volume:num(p.volume?.h1),change:num(p.priceChange?.h1),change5:num(p.priceChange?.m5),buys:num(tx1.buys),sells:num(tx1.sells),buys5:num(tx5.buys),sells5:num(tx5.sells),age:created?(now-created)/60000:999999};
+  if(!c.pool)continue;
+  const old=out.get(token);if(!old||c.liquidity>old.liquidity)out.set(token,c);
+ }
+ const candidates=[...out.values()].sort((a,b)=>b.volume-a.volume).slice(0,25);
+ return candidates;
+}
+
 async function discover(e:Env):Promise<Candidate[]>{
  const now=Math.floor(Date.now()/1000);
  const cached=await e.DB.prepare("SELECT payload_json,fetched_at,retry_after,failure_count FROM discovery_cache WHERE id=1").first<any>();
@@ -33,8 +66,20 @@ async function discover(e:Env):Promise<Candidate[]>{
     const retryHeader=Number(r.headers.get("retry-after")??0);
     const failures=Math.min(8,num(cached?.failure_count)+1);
     const cooldown=Math.max(retryHeader,Math.min(1800,60*Math.pow(2,failures-1)));
+    try{
+     const fallback=await discoverDexScreener(e);
+     if(fallback.length){
+      await e.DB.prepare("INSERT INTO discovery_cache(id,payload_json,fetched_at,retry_after,failure_count,last_error) VALUES(1,?,?,?,? ,?) ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json,fetched_at=excluded.fetched_at,retry_after=excluded.retry_after,failure_count=excluded.failure_count,last_error=excluded.last_error")
+       .bind(JSON.stringify(fallback),now,now+cooldown,failures,"GeckoTerminal 429; using DEX Screener fallback").run();
+      return fallback;
+     }
+    }catch(fallbackError){
+     await e.DB.prepare("INSERT INTO discovery_cache(id,payload_json,fetched_at,retry_after,failure_count,last_error) VALUES(1,?,?,?,? ,?) ON CONFLICT(id) DO UPDATE SET retry_after=excluded.retry_after,failure_count=excluded.failure_count,last_error=excluded.last_error")
+      .bind(cached?.payload_json??"[]",num(cached?.fetched_at),now+cooldown,failures,"GeckoTerminal 429; DEX Screener fallback: "+String(fallbackError).slice(0,160)).run();
+     return now-num(cached?.fetched_at)<1800?stale:[];
+    }
     await e.DB.prepare("INSERT INTO discovery_cache(id,payload_json,fetched_at,retry_after,failure_count,last_error) VALUES(1,?,?,?,? ,?) ON CONFLICT(id) DO UPDATE SET retry_after=excluded.retry_after,failure_count=excluded.failure_count,last_error=excluded.last_error")
-     .bind(cached?.payload_json??"[]",num(cached?.fetched_at),now+cooldown,failures,"GeckoTerminal 429").run();
+     .bind(cached?.payload_json??"[]",num(cached?.fetched_at),now+cooldown,failures,"GeckoTerminal 429; DEX Screener fallback returned no Ethereum candidates").run();
     return now-num(cached?.fetched_at)<1800?stale:[];
    }
    throw new Error("GeckoTerminal "+r.status);
