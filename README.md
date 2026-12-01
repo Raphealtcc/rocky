@@ -12,7 +12,7 @@ Optional secrets: ADMIN_TOKEN, ETH_RPC_URL, TRADING_PRIVATE_KEY, ZEROX_API_KEY, 
 
 Endpoints: GET /health (public); GET /api/status; GET /api/trades; POST /api/mode; POST /api/kill-switch; POST /api/pause; POST /api/resume. Admin routes require Authorization: Bearer ADMIN_TOKEN.
 
-Apply migrations/0002_trading.sql and migrations/0003_security_cache.sql before deploying. The live adapter is present in src/live.ts but stays locked until the required secrets and environment gates are configured. The existing CielAgent Durable Object is retained as a compatibility shell because its namespace contains stored data; it is not used by the trading strategy.
+Apply migrations/0001_initial.sql through migrations/0004_live_quantity_raw.sql before deploying. The live adapter is present in src/live.ts but stays locked until the required secrets and environment gates are configured. Kinetik does not use a Durable Object; the unrelated legacy namespace was removed.
 
 ## Cloudflare Workers Builds (GitHub)
 
