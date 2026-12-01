@@ -39,7 +39,7 @@ async function discoverDexPaprika():Promise<Candidate[]>{
  }));
  const pools=new Map<string,any>();
  for(const x of lists)if(x.status==="fulfilled")for(const p of x.value)if(p?.id&&String(p.id).startsWith("0x"))pools.set(String(p.id).toLowerCase(),p);
- const ranked=[...pools.values()].sort((a,b)=>num(b.volume_usd_24h)-num(a.volume_usd_24h)||num(b.transactions_24h)-num(a.transactions_24h)).slice(0,12);
+ const ranked=[...pools.values()].sort((a,b)=>num(b.volume_usd_24h)-num(a.volume_usd_24h)||num(b.transactions_24h)-num(a.transactions_24h)).slice(0,8);
  const stable=new Set(["0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2","0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48","0xdac17f958d2ee523a2206206994597c13d831ec7","0x6b175474e89094c44da98b954eedeac495271d0f"]);
  const details=await Promise.allSettled(ranked.map(async p=>{
   const r=await fetch("https://api.dexpaprika.com/networks/ethereum/pools/"+p.id,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
