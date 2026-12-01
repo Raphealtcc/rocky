@@ -30,7 +30,8 @@ async function discoverDexPaprika():Promise<Candidate[]>{
  const urls=[
   base+"?liquidity_usd_min=1500&liquidity_usd_max=500000&volume_usd_24h_min=100&txns_24h_min=2&order_by=volume_usd_24h&sort=desc&limit=20",
   base+"?liquidity_usd_min=1500&liquidity_usd_max=500000&txns_24h_min=2&price_change_percentage_1h_min=-8&order_by=price_change_percentage_1h&sort=desc&limit=20",
-  base+"?liquidity_usd_min=1500&liquidity_usd_max=500000&txns_24h_min=2&created_after="+since+"&order_by=created_at&sort=desc&limit=20"
+  base+"?liquidity_usd_min=1500&liquidity_usd_max=500000&txns_24h_min=2&created_after="+since+"&order_by=created_at&sort=desc&limit=30",
+  base+"?liquidity_usd_min=1500&liquidity_usd_max=500000&txns_24h_min=2&order_by=liquidity_usd&sort=desc&limit=30"
  ];
  const lists=await Promise.allSettled(urls.map(async url=>{
   const r=await fetch(url,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
@@ -40,10 +41,10 @@ async function discoverDexPaprika():Promise<Candidate[]>{
  const pools=new Map<string,any>();
  for(let i=0;i<lists.length;i++){
   const x=lists[i];if(x.status!=="fulfilled")continue;
-  const take=i===2?2:3;
+  const take=3;
   for(const p of x.value.slice(0,take))if(p?.id&&String(p.id).startsWith("0x")&&!pools.has(String(p.id).toLowerCase()))pools.set(String(p.id).toLowerCase(),p);
  }
- const ranked=[...pools.values()].slice(0,8);
+ const ranked=[...pools.values()].slice(0,12);
  const stable=new Set(["0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2","0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48","0xdac17f958d2ee523a2206206994597c13d831ec7","0x6b175474e89094c44da98b954eedeac495271d0f"]);
  const details=await Promise.allSettled(ranked.map(async p=>{
   const r=await fetch("https://api.dexpaprika.com/networks/ethereum/pools/"+p.id,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
@@ -87,7 +88,7 @@ async function discoverDexPaprika():Promise<Candidate[]>{
 
 async function discoverDexScreener(e:Env):Promise<Candidate[]>{
  const headers={accept:"application/json","user-agent":"KinetikLowCapScanner/3.0"};
- const terms=["pepe","meme","inu","frog","wojak"];
+ const terms=["pepe","meme","inu","frog","wojak","dog","cat","shib","floki","mog","degen","based"];
  const requests=terms.map(async term=>{
   const r=await fetch("https://api.dexscreener.com/latest/dex/search?q="+encodeURIComponent(term),{headers});
   if(!r.ok)throw new Error("DEX Screener search "+term+" "+r.status);
@@ -309,7 +310,8 @@ async function security(e:Env,c:Candidate){
  if(hpSimulationFailed)reasons.push("Honeypot.is simulation failed");
  const hard=reasons.some(x=>["honeypot","cannot sell all","buy blocked","blacklist","hidden owner","selfdestruct","owner can change balances","Honeypot.is flagged honeypot","Honeypot.is simulation failed"].includes(x))||top10>.8||(raw&&(buyTax>.15||sellTax>.15));
  const mode=await setting(e,"mode","paper");
- const paperUnknownAllowed=mode==="paper"&&!raw&&!hpAvailable&&c.liquidity>=5000&&c.volume>=500&&c.buys>=2&&(c.buys+c.sells)>=4;
+ const totalTrades=c.buys+c.sells,buyRatio=totalTrades?c.buys/totalTrades:0;
+ const paperUnknownAllowed=mode==="paper"&&!raw&&!hpAvailable&&c.liquidity>=3000&&c.volume>=250&&c.buys>=2&&totalTrades>=4&&buyRatio>=.45;
  const paperEvidence=!!raw||!!(hpAvailable&&hp.simulationSuccess===true)||paperUnknownAllowed;
  const ok=!hard&&paperEvidence;
  const liveEligible=!hard&&!!raw&&String(raw.is_open_source??"0")==="1"&&buyTax<=.05&&sellTax<=.05&&!flag("is_proxy")&&!flag("is_mintable")&&!flag("transfer_pausable")&&!flag("trading_cooldown")&&!flag("slippage_modifiable")&&hpAvailable&&hp.simulationSuccess===true&&(locked||(!lpKnown&&c.liquidity>=50000&&holders.length>=10&&top10<=.5));
@@ -321,6 +323,16 @@ async function security(e:Env,c:Candidate){
 function score(c:Candidate){
  const liq=Math.min(20,c.liquidity/500),vol=Math.min(20,c.volume/150),chg1=Math.max(0,Math.min(15,(c.change+2)*.8)),chg5=Math.max(0,Math.min(12,(c.change5+1)*2)),total=c.buys+c.sells,ratio=total?c.buys/total:0,pressure=Math.max(0,Math.min(15,(ratio-.35)*40)),total5=c.buys5+c.sells5,pressure5=total5?Math.max(0,Math.min(8,(c.buys5/total5-.35)*25)):0,activity=Math.min(10,total/3),age=c.age<=60?10:c.age<=1440?8:c.age<=43200?5:2;
  return Math.round(Math.min(100,liq+vol+chg1+chg5+pressure+pressure5+activity+age));
+}
+function scorePullbackBounce(c:Candidate){
+ const total=c.buys+c.sells,ratio=total?c.buys/total:0;
+ const total5=c.buys5+c.sells5,ratio5=total5?c.buys5/total5:0;
+ const liquidity=Math.min(15,c.liquidity/250),volume=Math.min(20,c.volume/100);
+ const rebound=Math.min(25,Math.max(0,c.change5)*5);
+ const buyPressure=Math.min(20,Math.max(0,(ratio-.35)*45));
+ const activity=Math.min(15,total*3),freshActivity=Math.min(10,total5*3);
+ const age=c.age<=1440?5:2;
+ return Math.round(Math.min(100,liquidity+volume+rebound+buyPressure+activity+freshActivity+age));
 }
 function exit(entry:number,now:number,high:number,opened:number,e:Env){const p=now/entry-1,peak=high/entry-1;if(p<=-val(e.STOP_LOSS_PCT,.12))return"stop_loss";if(p>=val(e.TAKE_PROFIT_PCT,.25))return"take_profit";if(peak>=val(e.TRAILING_ACTIVATION_PCT,.15)&&now<=high*(1-val(e.TRAILING_STOP_PCT,.12)))return"trailing_stop";if(Date.now()/1000-opened>=val(e.MAX_HOLD_MINUTES,120)*60)return"time_stop";return null;}
 async function qwenReview(e:Env,c:Candidate,sec:any,momentum:number){
@@ -352,10 +364,87 @@ async function qwenReview(e:Env,c:Candidate,sec:any,momentum:number){
 async function record(e:Env,t:any){const now=Math.floor(Date.now()/1000),day=new Date().toISOString().slice(0,10);await e.DB.batch([e.DB.prepare("INSERT INTO trades(mode,token_address,symbol,side,amount_usdc,price_usd,token_quantity,gas_usd,fee_usdc,pnl_usdc,tx_hash,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(t.mode,t.address,t.symbol,t.side,t.amount,t.price,t.qty,t.gas,t.fee,t.pnl??null,t.tx??null,t.reason,now),...(t.side==="sell"?[e.DB.prepare("INSERT INTO daily_stats(day_utc,realized_pnl_usdc,trades_count,updated_at) VALUES(?,?,1,?) ON CONFLICT(day_utc) DO UPDATE SET realized_pnl_usdc=realized_pnl_usdc+excluded.realized_pnl_usdc,trades_count=trades_count+1,updated_at=excluded.updated_at").bind(day,t.pnl,now)]:[])]);}
 async function run(e:Env){const now=Math.floor(Date.now()/1000),run=await e.DB.prepare("INSERT INTO scan_runs(started_at) VALUES(?)").bind(now).run(),id=Number(run.meta.last_row_id);let found=0,checked=0,bought=0,sold=0,errors=0;const errorNotes:string[]=[];const rejected:Record<string,number>={};try{if(await setting(e,"enabled",e.BOT_ENABLED??"true")!=="true")return;const mode=(await setting(e,"mode",e.TRADING_MODE??"paper")) as "paper"|"live",kill=(await setting(e,"kill_switch","true"))==="true"||e.LIVE_KILL_SWITCH!=="false";const positions=await e.DB.prepare("SELECT * FROM positions WHERE status='open'").all<any>();for(const p of positions.results??[]){try{const px=await price(e,p.token_address,p.pool_address),high=Math.max(num(p.highest_price_usd),px);await e.DB.batch([e.DB.prepare("UPDATE positions SET highest_price_usd=? WHERE id=?").bind(high,p.id),e.DB.prepare("INSERT INTO price_snapshots(token_address,price_usd,captured_at) VALUES(?,?,?)").bind(p.token_address,px,now)]);const reason=exit(num(p.entry_price_usd),px,high,num(p.opened_at),e);if(reason){let proceeds=num(p.token_quantity)*px,gas=val(e.PAPER_GAS_USD,2),fee=proceeds*.003,tx=null;if(p.mode==="paper")proceeds=Math.max(0,proceeds-fee-gas);else{const x=await liveSell(e,p.token_address,String(p.token_quantity_raw??""));proceeds=Math.max(0,x.usdcOut-x.gasUsd);gas=x.gasUsd;fee=0;tx=x.tx;}const pnl=proceeds-num(p.cost_usdc);if(p.mode==="paper")await set(e,"paper_balance_usdc",String(Number(await setting(e,"paper_balance_usdc","100"))+proceeds));await e.DB.prepare("UPDATE positions SET status='closed',closed_at=?,exit_price_usd=?,realized_pnl_usdc=?,exit_reason=? WHERE id=?").bind(now,px,pnl,reason,p.id).run();await record(e,{mode:p.mode,address:p.token_address,symbol:p.symbol,side:"sell",amount:proceeds,price:px,qty:p.token_quantity,gas,fee,pnl,tx,reason});await notifyHtml(e,(pnl>=0?"🟢":"🔴")+" <b>KINETIK · "+escapeHtml(String(p.mode).toUpperCase())+" SELL</b>\n━━━━━━━━━━━━━━━━\n🪙 Token: <b>"+escapeHtml(p.symbol)+"</b>\n📌 Exit: "+escapeHtml(reason.replace(/_/g," "))+"\n💵 Exit price: <code>$"+px.toFixed(10)+"</code>\n📈 Realized P/L: <b>"+(pnl>=0?"+":"")+"$"+pnl.toFixed(4)+" USDC</b>\n━━━━━━━━━━━━━━━━");sold++;}}catch(err){errors++;errorNotes.push(String(p.symbol??p.token_address)+": "+String(err).slice(0,160));}}
  const open=await e.DB.prepare("SELECT * FROM positions WHERE status='open' AND mode=?").bind(mode).all<any>(),day=new Date().toISOString().slice(0,10),daily=await e.DB.prepare("SELECT realized_pnl_usdc FROM daily_stats WHERE day_utc=?").bind(day).first<any>(),pnl=num(daily?.realized_pnl_usdc);if((open.results?.length??0)>=val(e.MAX_OPEN_POSITIONS,4)||pnl<=-val(e.MAX_DAILY_LOSS_USDC,.30)||(mode==="live"&&(e.LIVE_TRADING_ENABLED!=="true"||kill)))return;
- const candidates=(await discover(e)).filter(c=>c.marketCap>0&&c.marketCap<=1000000);found=candidates.length;let securityChecks=0;const reject=(why:string)=>{rejected[why]=(rejected[why]??0)+1;};for(const c of candidates){if(securityChecks>=15)break;if((open.results??[]).some((p:any)=>p.token_address===c.address))continue;if(c.marketCap<=0||c.marketCap>1000000){reject("outside_low_cap_or_unknown_market_cap");continue;}if(c.liquidity<val(e.MIN_LIQUIDITY_USD,1500)){reject("liquidity_below_minimum");continue;}if(c.volume<val(e.MIN_VOLUME_1H_USD,100)){reject("hourly_volume_below_minimum");continue;}if(c.age<val(e.MIN_TOKEN_AGE_MINUTES,2)||c.age>val(e.MAX_TOKEN_AGE_MINUTES,43200)){reject("outside_token_age_window");continue;}try{securityChecks++;const sec=await security(e,c),s=Math.max(0,score(c)-sec.penalty);await e.DB.batch([e.DB.prepare("INSERT INTO tokens(address,symbol,name,pool_address,dex_id,first_seen_at,last_seen_at,last_price_usd,momentum_score,security_status,security_json,market_cap_usd,market_cap_band) VALUES(?,?,?,?,?,?,?,?,?,'checked',?,?,?) ON CONFLICT(address) DO UPDATE SET last_seen_at=excluded.last_seen_at,last_price_usd=excluded.last_price_usd,momentum_score=excluded.momentum_score,security_json=excluded.security_json,market_cap_usd=excluded.market_cap_usd,market_cap_band=excluded.market_cap_band").bind(c.address,c.symbol,c.name,c.pool,c.dex,now,now,c.price,s,JSON.stringify(sec),c.marketCap,marketCapBand(c.marketCap)),e.DB.prepare("INSERT INTO price_snapshots(token_address,price_usd,liquidity_usd,volume_1h_usd,price_change_1h,buys_1h,sells_1h,captured_at) VALUES(?,?,?,?,?,?,?,?)").bind(c.address,c.price,c.liquidity,c.volume,c.change,c.buys,c.sells,now)]);checked++;const total=c.buys+c.sells,total5=c.buys5+c.sells5,eligible=c.liquidity>=val(e.MIN_LIQUIDITY_USD,2500)&&c.volume>=val(e.MIN_VOLUME_1H_USD,200)&&c.change>=-8&&c.change<=300&&c.change5>=-2&&(total5===0||c.buys5/Math.max(1,total5)>=.35)&&c.buys>=1&&total>=2&&c.buys/Math.max(1,total)>=.35&&s>=val(e.MIN_MOMENTUM_SCORE,30)&&sec.ok;if(!eligible){reject(!sec.ok?"security_rejected":s<val(e.MIN_MOMENTUM_SCORE,38)?"momentum_score_below_minimum":c.change< -8||c.change>300?"hourly_momentum_outside_range":c.change5< -2?"five_minute_momentum_negative":total5>0&&c.buys5/Math.max(1,total5)<.35?"five_minute_buy_pressure_low":c.buys5/Math.max(1,total5)<.35?"five_minute_buy_pressure_low":c.buys<1||total<2?"insufficient_hourly_activity":c.buys/Math.max(1,total)<.35?"hourly_buy_pressure_low":"other_entry_condition");continue;}if(mode==="live"&&!sec.live){reject("live_security_gate");continue;}
- if(mode==="paper"){const ai=await qwenReview(e,c,sec,s);if(ai&&!ai.approved)reject("qwen_advisory_reject_ignored");}
- let livePrice=0;try{livePrice=await price(e,c.address,c.pool);}catch{reject("price_source_unavailable");continue;}if(Math.abs(livePrice/c.price-1)>.05){reject("price_moved_over_5_percent");continue;}c.price=livePrice;const amount=val(e.TRADE_SIZE_USDC,0.1),paperGas=val(e.PAPER_GAS_USD,0),paperBalance=Number(await setting(e,"paper_balance_usdc",String(val(e.PAPER_START_USDC,1))));if(mode==="paper"&&paperBalance<amount+paperGas){reject("insufficient_paper_balance");continue;}const live=mode==="live"?await liveBuy(e,c.address,amount):null,fee=mode==="paper"?amount*.003:0,qty=live?.quantity??Math.max(0,(amount-fee)/c.price),gas=live?.gasUsd??paperGas,tx=live?.tx??null;await e.DB.prepare("INSERT INTO positions(mode,token_address,symbol,pool_address,entry_price_usd,token_quantity,token_quantity_raw,cost_usdc,highest_price_usd,opened_at,status,entry_tx_hash) VALUES(?,?,?,?,?,?,?,?,?,?,'open',?)").bind(mode,c.address,c.symbol,c.pool,c.price,qty,live?.quantityRaw??null,amount+gas,c.price,now,tx).run();if(mode==="paper")await set(e,"paper_balance_usdc",String(paperBalance-amount-paperGas));await record(e,{mode,address:c.address,symbol:c.symbol,side:"buy",amount,price:c.price,qty,gas,fee,tx,reason:"momentum score "+s});await notifyHtml(e,"🟢 <b>KINETIK · "+escapeHtml(mode.toUpperCase())+" BUY</b>\n━━━━━━━━━━━━━━━━\n🪙 Token: <b>"+escapeHtml(c.symbol)+"</b>\n💵 Entry: <code>$"+c.price.toFixed(10)+"</code>\n📊 Momentum: <b>"+s+"/100</b>\n💰 Size: <b>$"+amount.toFixed(2)+" USDC</b>\n🏷 Market cap: $"+c.marketCap.toFixed(0)+"\n━━━━━━━━━━━━━━━━\n<i>Ethereum · Low-cap momentum</i>");bought++;if((open.results?.length??0)+bought>=val(e.MAX_OPEN_POSITIONS,2))break;}catch(err){errors++;errorNotes.push(c.symbol+": "+String(err).slice(0,160));}}
- }finally{await e.DB.prepare("UPDATE scan_runs SET completed_at=?,discovered=?,evaluated=?,entries=?,exits=?,errors=?,notes=? WHERE id=?").bind(Math.floor(Date.now()/1000),found,checked,bought,sold,errors,JSON.stringify({errors:errorNotes.slice(0,20),rejections:rejected}),id).run();}}
+ const candidates=(await discover(e)).filter(c=>c.marketCap>0&&c.marketCap<=1000000);
+ found=candidates.length;
+ let securityChecks=0,prequalified=0;
+ const reject=(why:string)=>{rejected[why]=(rejected[why]??0)+1;};
+ // Rotate the cached universe so a small high-volume subset cannot monopolize evaluation.
+ const offset=candidates.length?Math.floor(now/60)%candidates.length:0;
+ const ordered=offset?[...candidates.slice(offset),...candidates.slice(0,offset)]:candidates;
+ const minLiquidity=val(e.MIN_LIQUIDITY_USD,1500),minVolume=val(e.MIN_VOLUME_1H_USD,100);
+ const minScore=val(e.MIN_MOMENTUM_SCORE,30);
+ const minAge=val(e.MIN_TOKEN_AGE_MINUTES,2);
+ for(const c of ordered){
+  if(securityChecks>=15)break;
+  if((open.results??[]).some((p:any)=>p.token_address===c.address))continue;
+  checked++;
+  if(c.marketCap<=0||c.marketCap>1000000){reject("outside_low_cap_or_unknown_market_cap");continue;}
+  if(c.liquidity<minLiquidity){reject("liquidity_below_minimum");continue;}
+  if(c.volume<minVolume){reject("hourly_volume_below_minimum");continue;}
+  // Pool age is not token age. Enforce a minimum only when the source provides an age.
+  if(c.age!==999999&&c.age<minAge){reject("pool_too_new");continue;}
+  prequalified++;
+  try{
+   securityChecks++;
+   const sec=await security(e,c),momentumScore=Math.max(0,score(c)-sec.penalty);
+   await e.DB.batch([
+    e.DB.prepare("INSERT INTO tokens(address,symbol,name,pool_address,dex_id,first_seen_at,last_seen_at,last_price_usd,momentum_score,security_status,security_json,market_cap_usd,market_cap_band) VALUES(?,?,?,?,?,?,?,?,?,'checked',?,?,?) ON CONFLICT(address) DO UPDATE SET last_seen_at=excluded.last_seen_at,last_price_usd=excluded.last_price_usd,momentum_score=excluded.momentum_score,security_json=excluded.security_json,market_cap_usd=excluded.market_cap_usd,market_cap_band=excluded.market_cap_band")
+     .bind(c.address,c.symbol,c.name,c.pool,c.dex,now,now,c.price,momentumScore,JSON.stringify(sec),c.marketCap,marketCapBand(c.marketCap)),
+    e.DB.prepare("INSERT INTO price_snapshots(token_address,price_usd,liquidity_usd,volume_1h_usd,price_change_1h,buys_1h,sells_1h,captured_at) VALUES(?,?,?,?,?,?,?,?)")
+     .bind(c.address,c.price,c.liquidity,c.volume,c.change,c.buys,c.sells,now)
+   ]);
+   const total=c.buys+c.sells,total5=c.buys5+c.sells5;
+   const buyRatio=total?c.buys/total:0,buyRatio5=total5?c.buys5/total5:0;
+   const momentumEligible=
+    c.change>=-8&&c.change<=300&&c.change5>=-2&&
+    (total5===0||buyRatio5>=.35)&&c.buys>=1&&total>=2&&buyRatio>=.35&&
+    momentumScore>=minScore&&sec.ok;
+   // A distinct setup: an established drawdown showing a fresh, buy-led 5m rebound.
+   const bounceScore=Math.max(0,scorePullbackBounce(c)-sec.penalty);
+   const bounceEligible=
+    c.change<=-2.5&&c.change>=-20&&c.change5>=1.0&&
+    c.buys>=2&&total>=4&&buyRatio>=.45&&
+    total5>=2&&buyRatio5>=.50&&bounceScore>=minScore&&sec.ok;
+   if(!momentumEligible&&!bounceEligible){
+    if(!sec.ok)reject("security_rejected");
+    else if(c.change<=-2.5&&c.change>=-20)reject("pullback_bounce_setup_not_met");
+    else if(momentumScore<minScore)reject("momentum_score_below_minimum");
+    else if(c.change< -8||c.change>300)reject("hourly_momentum_outside_range");
+    else if(c.change5< -2)reject("five_minute_momentum_negative");
+    else if(total5>0&&buyRatio5<.35)reject("five_minute_buy_pressure_low");
+    else if(c.buys<1||total<2)reject("insufficient_hourly_activity");
+    else if(buyRatio<.35)reject("hourly_buy_pressure_low");
+    else reject("strategy_setup_not_met");
+    continue;
+   }
+   if(mode==="live"&&!sec.live){reject("live_security_gate");continue;}
+   const strategy=momentumEligible?"momentum":"pullback_bounce";
+   const selectedScore=momentumEligible?momentumScore:bounceScore;
+   if(mode==="paper"){
+    const ai=await qwenReview(e,c,sec,selectedScore);
+    if(ai&&!ai.approved)reject("qwen_advisory_reject_ignored");
+   }
+   let livePrice=0;
+   try{livePrice=await price(e,c.address,c.pool);}catch{reject("price_source_unavailable");continue;}
+   if(Math.abs(livePrice/c.price-1)>.05){reject("price_moved_over_5_percent");continue;}
+   c.price=livePrice;
+   const amount=val(e.TRADE_SIZE_USDC,.1),paperGas=val(e.PAPER_GAS_USD,0);
+   const paperBalance=Number(await setting(e,"paper_balance_usdc",String(val(e.PAPER_START_USDC,1))));
+   if(mode==="paper"&&paperBalance<amount+paperGas){reject("insufficient_paper_balance");continue;}
+   const live=mode==="live"?await liveBuy(e,c.address,amount):null;
+   const fee=mode==="paper"?amount*.003:0,qty=live?.quantity??Math.max(0,(amount-fee)/c.price);
+   const gas=live?.gasUsd??paperGas,tx=live?.tx??null;
+   await e.DB.prepare("INSERT INTO positions(mode,token_address,symbol,pool_address,entry_price_usd,token_quantity,token_quantity_raw,cost_usdc,highest_price_usd,opened_at,status,entry_tx_hash) VALUES(?,?,?,?,?,?,?,?,?,?,'open',?)")
+    .bind(mode,c.address,c.symbol,c.pool,c.price,qty,live?.quantityRaw??null,amount+gas,c.price,now,tx).run();
+   if(mode==="paper")await set(e,"paper_balance_usdc",String(paperBalance-amount-paperGas));
+   const reason=strategy+" score "+selectedScore;
+   await record(e,{mode,address:c.address,symbol:c.symbol,side:"buy",amount,price:c.price,qty,gas,fee,tx,reason});
+   await notifyHtml(e,"🟢 <b>KINETIK · "+escapeHtml(mode.toUpperCase())+" BUY</b>\\n━━━━━━━━━━━━━━━━\\n🪙 Token: <b>"+escapeHtml(c.symbol)+"</b>\\n🧭 Strategy: <b>"+escapeHtml(strategy.replace(/_/g," ").toUpperCase())+"</b>\\n💵 Entry: <code>$"+c.price.toFixed(10)+"</code>\\n📊 Setup score: <b>"+selectedScore+"/100</b>\\n💰 Size: <b>$"+amount.toFixed(2)+" USDC</b>\\n🏷 Market cap: $"+c.marketCap.toFixed(0)+"\\n━━━━━━━━━━━━━━━━\\n<i>Ethereum · Low-cap paper execution</i>");
+   bought++;
+   if((open.results?.length??0)+bought>=val(e.MAX_OPEN_POSITIONS,4))break;
+  }catch(err){errors++;errorNotes.push(c.symbol+": "+String(err).slice(0,160));}
+ }
+ }finally{await e.DB.prepare("UPDATE scan_runs SET completed_at=?,discovered=?,evaluated=?,entries=?,exits=?,errors=?,notes=? WHERE id=?").bind(Math.floor(Date.now()/1000),found,checked,bought,sold,errors,JSON.stringify({errors:errorNotes.slice(0,20),rejections:rejected,funnel:{discovered:found,considered:checked,prequalified,security_checks:securityChecks,entries:bought}}),id).run();}}
 
 const TELEGRAM_HELP = [
  "<b>⚡ KINETIK</b>  <i>Control centre</i>",
