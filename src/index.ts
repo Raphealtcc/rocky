@@ -304,7 +304,7 @@ async function security(e:Env,c:Candidate){
  const ok=!hard&&paperEvidence;
  const liveEligible=!hard&&!!raw&&String(raw.is_open_source??"0")==="1"&&buyTax<=.05&&sellTax<=.05&&!flag("is_proxy")&&!flag("is_mintable")&&!flag("transfer_pausable")&&!flag("trading_cooldown")&&!flag("slippage_modifiable")&&hpAvailable&&hp.simulationSuccess===true&&(locked||(!lpKnown&&c.liquidity>=50000&&holders.length>=10&&top10<=.5));
  if(!hpAvailable)reasons.push("Honeypot.is simulation unavailable");
- const result={ok,live:liveEligible,penalty:Math.min(45,(reasons.filter(x=>!x.includes("unavailable")).length*5)+(!raw?15:0)+(!hpAvailable?12:0)+(!lpKnown?2:0)),reasons,top10HolderShare:top10,honeypotSimulation:hpAvailable?"available":("unavailable_"+hpStatus)};
+ const result={ok,live:liveEligible,penalty:Math.min(20,(reasons.filter(x=>!x.includes("unavailable")).length*3)+(!raw?8:0)+(!hpAvailable?5:0)+(!lpKnown?1:0)),reasons,top10HolderShare:top10,honeypotSimulation:hpAvailable?"available":("unavailable_"+hpStatus)};
  await e.DB.prepare("INSERT INTO security_cache(token_address,result_json,checked_at) VALUES(?,?,?) ON CONFLICT(token_address) DO UPDATE SET result_json=excluded.result_json,checked_at=excluded.checked_at").bind(c.address,JSON.stringify(result),now).run();
  return result;
 }
