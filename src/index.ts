@@ -15,6 +15,12 @@ const val=(x:string|undefined,d:number)=>x&&Number.isFinite(Number(x))?Number(x)
 async function setting(e:Env,k:string,d:string){const x=await e.DB.prepare("SELECT value FROM bot_settings WHERE key=?").bind(k).first<{value:string}>();return x?.value??d;}
 async function set(e:Env,k:string,v:string){await e.DB.prepare("INSERT INTO bot_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP").bind(k,v).run();}
 async function notify(e:Env,t:string){if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID)return;const r=await fetch("https://api.telegram.org/bot"+e.TELEGRAM_ALERT_BOT_TOKEN+"/sendMessage",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:e.TELEGRAM_ALERT_CHAT_ID,text:t,disable_web_page_preview:true})});if(!r.ok)throw new Error("Telegram send failed: "+r.status);}
+function escapeHtml(value:any){return String(value??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
+async function notifyHtml(e:Env,t:string){
+ if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID)return;
+ const r=await fetch("https://api.telegram.org/bot"+e.TELEGRAM_ALERT_BOT_TOKEN+"/sendMessage",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:e.TELEGRAM_ALERT_CHAT_ID,text:t,parse_mode:"HTML",disable_web_page_preview:true})});
+ if(!r.ok)throw new Error("Telegram HTML send failed: "+r.status);
+}
 function addr(id:string){return id.includes("_")?id.slice(id.indexOf("_")+1):id;}
 
 
@@ -262,81 +268,82 @@ async function qwenReview(e:Env,c:Candidate,sec:any,momentum:number){
  return decision;
 }
 async function record(e:Env,t:any){const now=Math.floor(Date.now()/1000),day=new Date().toISOString().slice(0,10);await e.DB.batch([e.DB.prepare("INSERT INTO trades(mode,token_address,symbol,side,amount_usdc,price_usd,token_quantity,gas_usd,fee_usdc,pnl_usdc,tx_hash,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(t.mode,t.address,t.symbol,t.side,t.amount,t.price,t.qty,t.gas,t.fee,t.pnl??null,t.tx??null,t.reason,now),...(t.side==="sell"?[e.DB.prepare("INSERT INTO daily_stats(day_utc,realized_pnl_usdc,trades_count,updated_at) VALUES(?,?,1,?) ON CONFLICT(day_utc) DO UPDATE SET realized_pnl_usdc=realized_pnl_usdc+excluded.realized_pnl_usdc,trades_count=trades_count+1,updated_at=excluded.updated_at").bind(day,t.pnl,now)]:[])]);}
-async function run(e:Env){const now=Math.floor(Date.now()/1000),run=await e.DB.prepare("INSERT INTO scan_runs(started_at) VALUES(?)").bind(now).run(),id=Number(run.meta.last_row_id);let found=0,checked=0,bought=0,sold=0,errors=0;const errorNotes:string[]=[];const rejected:Record<string,number>={};try{if(await setting(e,"enabled",e.BOT_ENABLED??"true")!=="true")return;const mode=(await setting(e,"mode",e.TRADING_MODE??"paper")) as "paper"|"live",kill=(await setting(e,"kill_switch","true"))==="true"||e.LIVE_KILL_SWITCH!=="false";const positions=await e.DB.prepare("SELECT * FROM positions WHERE status='open'").all<any>();for(const p of positions.results??[]){try{const px=await price(p.token_address),high=Math.max(num(p.highest_price_usd),px);await e.DB.prepare("UPDATE positions SET highest_price_usd=? WHERE id=?").bind(high,p.id).run();const reason=exit(num(p.entry_price_usd),px,high,num(p.opened_at),e);if(reason){let proceeds=num(p.token_quantity)*px,gas=val(e.PAPER_GAS_USD,2),fee=proceeds*.003,tx=null;if(p.mode==="paper")proceeds=Math.max(0,proceeds-fee-gas);else{const x=await liveSell(e,p.token_address,String(p.token_quantity_raw??""));proceeds=Math.max(0,x.usdcOut-x.gasUsd);gas=x.gasUsd;fee=0;tx=x.tx;}const pnl=proceeds-num(p.cost_usdc);if(p.mode==="paper")await set(e,"paper_balance_usdc",String(Number(await setting(e,"paper_balance_usdc","100"))+proceeds));await e.DB.prepare("UPDATE positions SET status='closed',closed_at=?,exit_price_usd=?,realized_pnl_usdc=?,exit_reason=? WHERE id=?").bind(now,px,pnl,reason,p.id).run();await record(e,{mode:p.mode,address:p.token_address,symbol:p.symbol,side:"sell",amount:proceeds,price:px,qty:p.token_quantity,gas,fee,pnl,tx,reason});await notify(e,"KINETIK "+p.mode+" SELL "+p.symbol+" | "+reason+" | P/L "+pnl.toFixed(2)+" USDC");sold++;}}catch(err){errors++;errorNotes.push(String(p.symbol??p.token_address)+": "+String(err).slice(0,160));}}
+async function run(e:Env){const now=Math.floor(Date.now()/1000),run=await e.DB.prepare("INSERT INTO scan_runs(started_at) VALUES(?)").bind(now).run(),id=Number(run.meta.last_row_id);let found=0,checked=0,bought=0,sold=0,errors=0;const errorNotes:string[]=[];const rejected:Record<string,number>={};try{if(await setting(e,"enabled",e.BOT_ENABLED??"true")!=="true")return;const mode=(await setting(e,"mode",e.TRADING_MODE??"paper")) as "paper"|"live",kill=(await setting(e,"kill_switch","true"))==="true"||e.LIVE_KILL_SWITCH!=="false";const positions=await e.DB.prepare("SELECT * FROM positions WHERE status='open'").all<any>();for(const p of positions.results??[]){try{const px=await price(p.token_address),high=Math.max(num(p.highest_price_usd),px);await e.DB.prepare("UPDATE positions SET highest_price_usd=? WHERE id=?").bind(high,p.id).run();const reason=exit(num(p.entry_price_usd),px,high,num(p.opened_at),e);if(reason){let proceeds=num(p.token_quantity)*px,gas=val(e.PAPER_GAS_USD,2),fee=proceeds*.003,tx=null;if(p.mode==="paper")proceeds=Math.max(0,proceeds-fee-gas);else{const x=await liveSell(e,p.token_address,String(p.token_quantity_raw??""));proceeds=Math.max(0,x.usdcOut-x.gasUsd);gas=x.gasUsd;fee=0;tx=x.tx;}const pnl=proceeds-num(p.cost_usdc);if(p.mode==="paper")await set(e,"paper_balance_usdc",String(Number(await setting(e,"paper_balance_usdc","100"))+proceeds));await e.DB.prepare("UPDATE positions SET status='closed',closed_at=?,exit_price_usd=?,realized_pnl_usdc=?,exit_reason=? WHERE id=?").bind(now,px,pnl,reason,p.id).run();await record(e,{mode:p.mode,address:p.token_address,symbol:p.symbol,side:"sell",amount:proceeds,price:px,qty:p.token_quantity,gas,fee,pnl,tx,reason});await notifyHtml(e,(pnl>=0?"🟢":"🔴")+" <b>KINETIK · "+escapeHtml(String(p.mode).toUpperCase())+" SELL</b>\n━━━━━━━━━━━━━━━━\n🪙 Token: <b>"+escapeHtml(p.symbol)+"</b>\n📌 Exit: "+escapeHtml(reason.replace(/_/g," "))+"\n💵 Exit price: <code>$"+px.toFixed(10)+"</code>\n📈 Realized P/L: <b>"+(pnl>=0?"+":"")+"$"+pnl.toFixed(4)+" USDC</b>\n━━━━━━━━━━━━━━━━");sold++;}}catch(err){errors++;errorNotes.push(String(p.symbol??p.token_address)+": "+String(err).slice(0,160));}}
  const open=await e.DB.prepare("SELECT * FROM positions WHERE status='open' AND mode=?").bind(mode).all<any>(),day=new Date().toISOString().slice(0,10),daily=await e.DB.prepare("SELECT realized_pnl_usdc FROM daily_stats WHERE day_utc=?").bind(day).first<any>(),pnl=num(daily?.realized_pnl_usdc);if((open.results?.length??0)>=val(e.MAX_OPEN_POSITIONS,4)||pnl<=-val(e.MAX_DAILY_LOSS_USDC,.30)||(mode==="live"&&(e.LIVE_TRADING_ENABLED!=="true"||kill)))return;
  const candidates=(await discover(e)).filter(c=>c.marketCap>0&&c.marketCap<=1000000);found=candidates.length;let securityChecks=0;const reject=(why:string)=>{rejected[why]=(rejected[why]??0)+1;};for(const c of candidates){if(securityChecks>=15)break;if((open.results??[]).some((p:any)=>p.token_address===c.address))continue;if(c.marketCap<=0||c.marketCap>1000000){reject("outside_low_cap_or_unknown_market_cap");continue;}if(c.liquidity<val(e.MIN_LIQUIDITY_USD,2500)){reject("liquidity_below_minimum");continue;}if(c.volume<val(e.MIN_VOLUME_1H_USD,200)){reject("hourly_volume_below_minimum");continue;}if(c.age<val(e.MIN_TOKEN_AGE_MINUTES,2)||c.age>val(e.MAX_TOKEN_AGE_MINUTES,43200)){reject("outside_token_age_window");continue;}try{securityChecks++;const sec=await security(e,c),s=Math.max(0,score(c)-sec.penalty);await e.DB.batch([e.DB.prepare("INSERT INTO tokens(address,symbol,name,pool_address,dex_id,first_seen_at,last_seen_at,last_price_usd,momentum_score,security_status,security_json,market_cap_usd,market_cap_band) VALUES(?,?,?,?,?,?,?,?,?,'checked',?,?,?) ON CONFLICT(address) DO UPDATE SET last_seen_at=excluded.last_seen_at,last_price_usd=excluded.last_price_usd,momentum_score=excluded.momentum_score,security_json=excluded.security_json,market_cap_usd=excluded.market_cap_usd,market_cap_band=excluded.market_cap_band").bind(c.address,c.symbol,c.name,c.pool,c.dex,now,now,c.price,s,JSON.stringify(sec),c.marketCap,marketCapBand(c.marketCap)),e.DB.prepare("INSERT INTO price_snapshots(token_address,price_usd,liquidity_usd,volume_1h_usd,price_change_1h,buys_1h,sells_1h,captured_at) VALUES(?,?,?,?,?,?,?,?)").bind(c.address,c.price,c.liquidity,c.volume,c.change,c.buys,c.sells,now)]);checked++;const total=c.buys+c.sells,total5=c.buys5+c.sells5,eligible=c.liquidity>=val(e.MIN_LIQUIDITY_USD,2500)&&c.volume>=val(e.MIN_VOLUME_1H_USD,200)&&c.change>=-5&&c.change<=250&&c.change5>=-1&&total5>=1&&c.buys5/Math.max(1,total5)>=.40&&c.buys>=1&&total>=3&&c.buys/Math.max(1,total)>=.40&&s>=val(e.MIN_MOMENTUM_SCORE,38)&&sec.ok;if(!eligible){reject(!sec.ok?"security_rejected":s<val(e.MIN_MOMENTUM_SCORE,38)?"momentum_score_below_minimum":c.change< -5||c.change>250?"hourly_momentum_outside_range":c.change5< -1?"five_minute_momentum_negative":total5<1?"no_recent_activity":c.buys5/Math.max(1,total5)<.40?"five_minute_buy_pressure_low":c.buys<1||total<3?"insufficient_hourly_activity":c.buys/Math.max(1,total)<.40?"hourly_buy_pressure_low":"other_entry_condition");continue;}if(mode==="live"&&!sec.live){reject("live_security_gate");continue;}
  if(mode==="paper"){const ai=await qwenReview(e,c,sec,s);if(ai&&!ai.approved){reject("qwen_rejected");continue;}}
- const livePrice=await price(c.address);if(Math.abs(livePrice/c.price-1)>.05){reject("price_moved_over_5_percent");continue;}c.price=livePrice;const amount=val(e.TRADE_SIZE_USDC,0.1),paperGas=val(e.PAPER_GAS_USD,0),paperBalance=Number(await setting(e,"paper_balance_usdc",String(val(e.PAPER_START_USDC,1))));if(mode==="paper"&&paperBalance<amount+paperGas){reject("insufficient_paper_balance");continue;}const live=mode==="live"?await liveBuy(e,c.address,amount):null,fee=mode==="paper"?amount*.003:0,qty=live?.quantity??Math.max(0,(amount-fee)/c.price),gas=live?.gasUsd??paperGas,tx=live?.tx??null;await e.DB.prepare("INSERT INTO positions(mode,token_address,symbol,pool_address,entry_price_usd,token_quantity,token_quantity_raw,cost_usdc,highest_price_usd,opened_at,status,entry_tx_hash) VALUES(?,?,?,?,?,?,?,?,?,?,'open',?)").bind(mode,c.address,c.symbol,c.pool,c.price,qty,live?.quantityRaw??null,amount+gas,c.price,now,tx).run();if(mode==="paper")await set(e,"paper_balance_usdc",String(paperBalance-amount-paperGas));await record(e,{mode,address:c.address,symbol:c.symbol,side:"buy",amount,price:c.price,qty,gas,fee,tx,reason:"momentum score "+s});await notify(e,"KINETIK "+mode.toUpperCase()+" BUY "+c.symbol+" | score "+s+"/100 | $"+amount+" USDC");bought++;if((open.results?.length??0)+bought>=val(e.MAX_OPEN_POSITIONS,2))break;}catch(err){errors++;errorNotes.push(c.symbol+": "+String(err).slice(0,160));}}
+ const livePrice=await price(c.address);if(Math.abs(livePrice/c.price-1)>.05){reject("price_moved_over_5_percent");continue;}c.price=livePrice;const amount=val(e.TRADE_SIZE_USDC,0.1),paperGas=val(e.PAPER_GAS_USD,0),paperBalance=Number(await setting(e,"paper_balance_usdc",String(val(e.PAPER_START_USDC,1))));if(mode==="paper"&&paperBalance<amount+paperGas){reject("insufficient_paper_balance");continue;}const live=mode==="live"?await liveBuy(e,c.address,amount):null,fee=mode==="paper"?amount*.003:0,qty=live?.quantity??Math.max(0,(amount-fee)/c.price),gas=live?.gasUsd??paperGas,tx=live?.tx??null;await e.DB.prepare("INSERT INTO positions(mode,token_address,symbol,pool_address,entry_price_usd,token_quantity,token_quantity_raw,cost_usdc,highest_price_usd,opened_at,status,entry_tx_hash) VALUES(?,?,?,?,?,?,?,?,?,?,'open',?)").bind(mode,c.address,c.symbol,c.pool,c.price,qty,live?.quantityRaw??null,amount+gas,c.price,now,tx).run();if(mode==="paper")await set(e,"paper_balance_usdc",String(paperBalance-amount-paperGas));await record(e,{mode,address:c.address,symbol:c.symbol,side:"buy",amount,price:c.price,qty,gas,fee,tx,reason:"momentum score "+s});await notifyHtml(e,"🟢 <b>KINETIK · "+escapeHtml(mode.toUpperCase())+" BUY</b>\n━━━━━━━━━━━━━━━━\n🪙 Token: <b>"+escapeHtml(c.symbol)+"</b>\n💵 Entry: <code>$"+c.price.toFixed(10)+"</code>\n📊 Momentum: <b>"+s+"/100</b>\n💰 Size: <b>$"+amount.toFixed(2)+" USDC</b>\n🏷 Market cap: "+money(c.marketCap)+"\n━━━━━━━━━━━━━━━━\n<i>Ethereum · Low-cap momentum</i>");bought++;if((open.results?.length??0)+bought>=val(e.MAX_OPEN_POSITIONS,2))break;}catch(err){errors++;errorNotes.push(c.symbol+": "+String(err).slice(0,160));}}
  }finally{await e.DB.prepare("UPDATE scan_runs SET completed_at=?,discovered=?,evaluated=?,entries=?,exits=?,errors=?,notes=? WHERE id=?").bind(Math.floor(Date.now()/1000),found,checked,bought,sold,errors,JSON.stringify({errors:errorNotes.slice(0,20),rejections:rejected}),id).run();}}
 
 const TELEGRAM_HELP = [
- "KINETIK commands:",
- "/status - bot mode, state and paper balance",
- "/balance - paper balance and trade size",
- "/positions - currently open positions",
- "/trades - recent trade history",
- "/scans - latest scan results",
- "/tokens - latest discovered low-cap tokens",
- "/pause - pause new scans",
- "/resume - resume paper scanning",
- "/paper - force paper mode",
- "/kill - force paper mode and enable the live kill switch",
- "/help - show this list",
+ "<b>⚡ KINETIK</b>  <i>Control centre</i>",
  "",
- "Live trading cannot be enabled from Telegram."
-].join("\\n");
-async function telegramCommand(e:Env, message:any){
+ "📊 /status  — Live bot status",
+ "💵 /balance  — Paper funds and sizing",
+ "📂 /positions  — Open positions",
+ "🧾 /trades  — Recent executions",
+ "📡 /scans  — Scanner activity",
+ "🔎 /tokens  — Low-cap watchlist",
+ "⏸ /pause  — Pause new entries",
+ "▶️ /resume  — Resume paper scanning",
+ "🧪 /paper  — Force paper mode",
+ "🛑 /kill  — Emergency stop",
+ "",
+ "<i>Live trading remains locked.</i>"
+].join("\n");
+async function telegramCommand(e:Env,message:any){
  if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID)return;
  const chat=String(message?.chat?.id??"");
  if(!chat||chat!==String(e.TELEGRAM_ALERT_CHAT_ID))return;
  const raw=String(message?.text??"").trim();
  if(!raw.startsWith("/"))return;
- const command=raw.split(/\\s+/)[0].split("@")[0].toLowerCase();
- const reply=async(text:string)=>notify(e,text);
+ const command=raw.split(/\s+/)[0].split("@")[0].toLowerCase();
+ const reply=async(text:string)=>notifyHtml(e,text);
+ const money=(x:any)=>"$"+num(x).toFixed(4);
  try{
   if(command==="/start"||command==="/help"){await reply(TELEGRAM_HELP);return;}
   if(command==="/status"){
    const mode=await setting(e,"mode","paper"),enabled=await setting(e,"enabled","true"),kill=await setting(e,"kill_switch","true");
    const open=await e.DB.prepare("SELECT COUNT(*) n FROM positions WHERE status='open'").first<any>();
    const bal=Number(await setting(e,"paper_balance_usdc","1"));
-   await reply("KINETIK STATUS\\nMode: "+mode+"\\nScanner: "+(enabled==="true"?"RUNNING":"PAUSED")+"\\nLive kill switch: "+(kill==="true"?"ON":"OFF")+"\\nOpen positions: "+num(open?.n)+"\\nPaper balance: $"+bal.toFixed(4)+" USDC");
+   await reply("<b>⚡ KINETIK STATUS</b>\n━━━━━━━━━━━━━━━━\n"+(enabled==="true"?"🟢":"🔴")+" Scanner: <b>"+(enabled==="true"?"RUNNING":"PAUSED")+"</b>\n🧪 Mode: <b>"+escapeHtml(mode.toUpperCase())+"</b>\n🛡 Live kill switch: <b>"+(kill==="true"?"ON":"OFF")+"</b>\n📂 Open positions: <b>"+num(open?.n)+"</b>\n💵 Paper balance: <b>"+money(bal)+" USDC</b>\n━━━━━━━━━━━━━━━━\n<i>Ethereum · Low caps only · Paper execution</i>");
    return;
   }
   if(command==="/balance"){
    const bal=Number(await setting(e,"paper_balance_usdc","1"));
-   await reply("Paper balance: $"+bal.toFixed(4)+" USDC\\nStarting balance: $"+val(e.PAPER_START_USDC,1).toFixed(2)+"\\nTrade size: $"+val(e.TRADE_SIZE_USDC,.1).toFixed(2));
+   await reply("<b>💵 PAPER ACCOUNT</b>\n━━━━━━━━━━━━━━━━\nAvailable: <b>"+money(bal)+" USDC</b>\nStarting balance: "+money(val(e.PAPER_START_USDC,1))+"\nPer-trade size: <b>"+money(val(e.TRADE_SIZE_USDC,.1))+"</b>\n━━━━━━━━━━━━━━━━");
    return;
   }
   if(command==="/positions"){
-   const x=await e.DB.prepare("SELECT symbol,entry_price_usd,token_quantity,cost_usdc,opened_at,mode FROM positions WHERE status='open' ORDER BY opened_at DESC LIMIT 10").all<any>();
+   const x=await e.DB.prepare("SELECT symbol,entry_price_usd,cost_usdc,opened_at,mode FROM positions WHERE status='open' ORDER BY opened_at DESC LIMIT 10").all<any>();
    const rows=x.results??[];
-   await reply(rows.length?"OPEN POSITIONS\\n"+rows.map((p:any)=>p.symbol+" | "+p.mode+" | entry $"+num(p.entry_price_usd)+" | cost $"+num(p.cost_usdc).toFixed(3)).join("\\n"):"No open positions.");
+   await reply(rows.length?"<b>📂 OPEN POSITIONS</b>\n━━━━━━━━━━━━━━━━\n"+rows.map((p:any)=>"🟢 <b>"+escapeHtml(p.symbol)+"</b> · "+escapeHtml(p.mode.toUpperCase())+"\nEntry: "+money(p.entry_price_usd)+" · Cost: "+money(p.cost_usdc)).join("\n\n"):"<b>📂 OPEN POSITIONS</b>\n\n<i>No open positions right now.</i>");
    return;
   }
   if(command==="/trades"){
    const x=await e.DB.prepare("SELECT symbol,side,amount_usdc,pnl_usdc,reason FROM trades ORDER BY created_at DESC LIMIT 8").all<any>();
    const rows=x.results??[];
-   await reply(rows.length?"RECENT TRADES\\n"+rows.map((p:any)=>p.side.toUpperCase()+" "+p.symbol+" | $"+num(p.amount_usdc).toFixed(3)+(p.pnl_usdc==null?"":" | P/L $"+num(p.pnl_usdc).toFixed(3))).join("\\n"):"No trades recorded.");
+   await reply(rows.length?"<b>🧾 RECENT TRADES</b>\n━━━━━━━━━━━━━━━━\n"+rows.map((p:any)=>(p.side==="buy"?"🟢":"🔴")+" <b>"+escapeHtml(String(p.side).toUpperCase())+" "+escapeHtml(p.symbol)+"</b>\nSize: "+money(p.amount_usdc)+(p.pnl_usdc==null?"":" · P/L: "+money(p.pnl_usdc))).join("\n\n"):"<b>🧾 TRADE HISTORY</b>\n\n<i>No trades recorded yet.</i>");
    return;
   }
   if(command==="/scans"){
-   const x=await e.DB.prepare("SELECT started_at,discovered,evaluated,entries,exits,errors,notes FROM scan_runs ORDER BY id DESC LIMIT 5").all<any>();
+   const x=await e.DB.prepare("SELECT started_at,discovered,evaluated,entries,exits,errors FROM scan_runs ORDER BY id DESC LIMIT 5").all<any>();
    const rows=x.results??[];
-   await reply(rows.length?"LATEST SCANS\\n"+rows.map((p:any)=>new Date(num(p.started_at)*1000).toISOString()+" | found "+num(p.discovered)+" | checked "+num(p.evaluated)+" | buys "+num(p.entries)+" | sells "+num(p.exits)+" | errors "+num(p.errors)).join("\\n"):"No scans recorded.");
+   await reply(rows.length?"<b>📡 LATEST SCANS</b>\n━━━━━━━━━━━━━━━━\n"+rows.map((p:any)=>"🕒 "+new Date(num(p.started_at)*1000).toISOString().slice(11,19)+" UTC  ·  Found <b>"+num(p.discovered)+"</b>\nChecked "+num(p.evaluated)+"  ·  Buys "+num(p.entries)+"  ·  Sells "+num(p.exits)+"  ·  Errors "+num(p.errors)).join("\n\n"):"<i>No scan history available.</i>");
    return;
   }
   if(command==="/tokens"){
    const x=await e.DB.prepare("SELECT symbol,market_cap_usd,momentum_score,last_price_usd FROM tokens WHERE market_cap_usd>0 AND market_cap_usd<=1000000 ORDER BY last_seen_at DESC LIMIT 10").all<any>();
    const rows=x.results??[];
-   await reply(rows.length?"LOW-CAP WATCHLIST (≤ $1m)\\n"+rows.map((p:any)=>p.symbol+" | cap $"+num(p.market_cap_usd).toFixed(0)+" | score "+num(p.momentum_score)).join("\\n"):"No verified low-cap tokens in the watchlist.");
+   await reply(rows.length?"<b>🔎 LOW-CAP WATCHLIST</b>\n<i>Market cap ≤ $1,000,000</i>\n━━━━━━━━━━━━━━━━\n"+rows.map((p:any)=>"• <b>"+escapeHtml(p.symbol)+"</b> · MC "+money(p.market_cap_usd)+" · Score "+num(p.momentum_score)+"/100").join("\n"):"<b>🔎 LOW-CAP WATCHLIST</b>\n\n<i>No verified low-cap tokens cached yet.</i>");
    return;
   }
-  if(command==="/pause"||command==="/stop"){await set(e,"enabled","false");await reply("KINETIK paused. No new scans will be run.");return;}
-  if(command==="/resume"||command==="/restart"){await set(e,"mode","paper");await set(e,"kill_switch","true");await set(e,"enabled","true");await reply("KINETIK resumed in PAPER mode. Live trading remains locked.");return;}
-  if(command==="/paper"){await set(e,"mode","paper");await set(e,"kill_switch","true");await reply("Mode set to PAPER. Live trading remains locked.");return;}
-  if(command==="/kill"){await set(e,"kill_switch","true");await set(e,"mode","paper");await set(e,"enabled","false");await reply("KILL SWITCH ON. Forced PAPER mode and paused the scanner.");return;}
-  await reply("Unknown command. Send /help for the command list.");
- }catch(err){await reply("Command failed: "+String(err).slice(0,180)).catch(()=>{});}
+  if(command==="/pause"||command==="/stop"){await set(e,"enabled","false");await reply("⏸ <b>KINETIK PAUSED</b>\nNo new scans or entries will run.");return;}
+  if(command==="/resume"||command==="/restart"){await set(e,"mode","paper");await set(e,"kill_switch","true");await set(e,"enabled","true");await reply("▶️ <b>KINETIK RESUMED</b>\nMode: <b>PAPER</b>\nLive trading remains locked.");return;}
+  if(command==="/paper"){await set(e,"mode","paper");await set(e,"kill_switch","true");await reply("🧪 <b>PAPER MODE ENABLED</b>\nLive trading remains locked.");return;}
+  if(command==="/kill"){await set(e,"kill_switch","true");await set(e,"mode","paper");await set(e,"enabled","false");await reply("🛑 <b>EMERGENCY STOP ACTIVE</b>\nForced paper mode and paused the scanner.");return;}
+  await reply("Unknown command. Send /help to see the available controls.");
+ }catch(err){await notifyHtml(e,"⚠️ <b>COMMAND FAILED</b>\n<code>"+escapeHtml(String(err).slice(0,180))+"</code>").catch(()=>{});}
 }
 async function telegramWebhookSecret(e:Env){
  const material="kinetik-telegram-webhook-v1:"+String(e.TELEGRAM_ALERT_BOT_TOKEN??"")+":"+String(e.TELEGRAM_ALERT_CHAT_ID??"");
