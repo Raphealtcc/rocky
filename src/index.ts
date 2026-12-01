@@ -439,7 +439,7 @@ async function run(e:Env){const now=Math.floor(Date.now()/1000),run=await e.DB.p
    if(mode==="paper")await set(e,"paper_balance_usdc",String(paperBalance-amount-paperGas));
    const reason=strategy+" score "+selectedScore;
    await record(e,{mode,address:c.address,symbol:c.symbol,side:"buy",amount,price:c.price,qty,gas,fee,tx,reason});
-   await notifyHtml(e,"🟢 <b>KINETIK · "+escapeHtml(mode.toUpperCase())+" BUY</b>\\n━━━━━━━━━━━━━━━━\\n🪙 Token: <b>"+escapeHtml(c.symbol)+"</b>\\n🧭 Strategy: <b>"+escapeHtml(strategy.replace(/_/g," ").toUpperCase())+"</b>\\n💵 Entry: <code>$"+c.price.toFixed(10)+"</code>\\n📊 Setup score: <b>"+selectedScore+"/100</b>\\n💰 Size: <b>$"+amount.toFixed(2)+" USDC</b>\\n🏷 Market cap: $"+c.marketCap.toFixed(0)+"\\n━━━━━━━━━━━━━━━━\\n<i>Ethereum · Low-cap paper execution</i>");
+   await notifyHtml(e,"🟢 <b>KINETIK · "+escapeHtml(mode.toUpperCase())+" BUY</b>\n━━━━━━━━━━━━━━━━\n🪙 Token: <b>"+escapeHtml(c.symbol)+"</b>\n🧭 Strategy: <b>"+escapeHtml(strategy.replace(/_/g," ").toUpperCase())+"</b>\n💵 Entry: <code>$"+c.price.toFixed(10)+"</code>\n📊 Setup score: <b>"+selectedScore+"/100</b>\n💰 Size: <b>$"+amount.toFixed(2)+" USDC</b>\n🏷 Market cap: $"+c.marketCap.toFixed(0)+"\n━━━━━━━━━━━━━━━━\n<i>Ethereum · Low-cap paper execution</i>");
    bought++;
    if((open.results?.length??0)+bought>=val(e.MAX_OPEN_POSITIONS,4))break;
   }catch(err){errors++;errorNotes.push(c.symbol+": "+String(err).slice(0,160));}
@@ -491,7 +491,7 @@ async function telegramCommand(e:Env,message:any){
    const priceText=(raw:any)=>{
     const v=num(raw);if(!v)return "—";
     const decimals=Math.min(14,Math.max(4,Math.ceil(-Math.log10(Math.abs(v)))+3));
-    return "$"+v.toFixed(decimals).replace(/0+$/,"").replace(/\\.$/,"");
+    return "$"+v.toFixed(decimals).replace(/0+$/,"").replace(/\.$/,"");
    };
    const signed=(v:number)=> (v>=0?"+":"−")+"$"+Math.abs(v).toFixed(4);
    const now=Math.floor(Date.now()/1000);
@@ -504,9 +504,9 @@ async function telegramCommand(e:Env,message:any){
     const status=fresh?
      "<b>"+signed(pnl)+" ("+(pct>=0?"+":"")+pct.toFixed(2)+"%)</b> · Value <b>$"+value.toFixed(4)+"</b>":
      "⚠️ <b>Price unavailable or stale</b> · P/L hidden";
-    return (fresh?(pnl>=0?"🟢 ":"🔴 "):"⚪ ")+ "<b>"+escapeHtml(p.symbol)+"</b> · "+escapeHtml(String(p.mode).toUpperCase())+"\\n"+status+"\\nEntry "+priceText(p.entry_price_usd)+(fresh?" → Now "+priceText(p.current_price):"")+"\\nSize "+money(p.cost_usdc)+" · Qty "+num(p.token_quantity).toFixed(2)+(fresh?" · "+age+"s ago":"");
+    return (fresh?(pnl>=0?"🟢 ":"🔴 "):"⚪ ")+ "<b>"+escapeHtml(p.symbol)+"</b> · "+escapeHtml(String(p.mode).toUpperCase())+"\n"+status+"\nEntry "+priceText(p.entry_price_usd)+(fresh?" → Now "+priceText(p.current_price):"")+"\nSize "+money(p.cost_usdc)+" · Qty "+num(p.token_quantity).toFixed(2)+(fresh?" · "+age+"s ago":"");
    });
-   await reply(rows.length?"<b>📂 OPEN POSITIONS ("+rows.length+")</b>\\n━━━━━━━━━━━━━━━━\\n"+cards.join("\\n\\n")+"\\n━━━━━━━━━━━━━━━━\\n<i>Unrealized P/L is an estimate before exit fees and slippage.</i>":"<b>📂 OPEN POSITIONS</b>\\n\\n<i>No open positions right now.</i>");
+   await reply(rows.length?"<b>📂 OPEN POSITIONS ("+rows.length+")</b>\n━━━━━━━━━━━━━━━━\n"+cards.join("\n\n")+"\n━━━━━━━━━━━━━━━━\n<i>Unrealized P/L is an estimate before exit fees and slippage.</i>":"<b>📂 OPEN POSITIONS</b>\n\n<i>No open positions right now.</i>");
    return;
   }
   if(command==="/trades"){
