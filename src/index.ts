@@ -5,7 +5,7 @@ interface Env {
  MIN_VOLUME_1H_USD?:string; MIN_MOMENTUM_SCORE?:string; MIN_TOKEN_AGE_MINUTES?:string; MAX_TOKEN_AGE_MINUTES?:string;
  PAPER_GAS_USD?:string; STOP_LOSS_PCT?:string; TAKE_PROFIT_PCT?:string; TRAILING_STOP_PCT?:string;
  TRAILING_ACTIVATION_PCT?:string; MAX_HOLD_MINUTES?:string; GOPLUS_API_KEY?:string;
- TELEGRAM_ALERT_BOT_TOKEN?:string; TELEGRAM_ALERT_CHAT_ID?:string; TELEGRAM_WEBHOOK_SECRET?:string; ETH_RPC_URL?:string; TRADING_PRIVATE_KEY?:string; ZEROX_API_KEY?:string; PAPER_START_USDC?:string; QWEN_MODEL?:string; QWEN_MAX_REVIEWS_PER_DAY?:string; QWEN_REVIEW_INTERVAL_SECONDS?:string; QWEN_CACHE_MINUTES?:string;
+ TELEGRAM_ALERT_BOT_TOKEN?:string; TELEGRAM_ALERT_CHAT_ID?:string; ETH_RPC_URL?:string; TRADING_PRIVATE_KEY?:string; ZEROX_API_KEY?:string; PAPER_START_USDC?:string; QWEN_MODEL?:string; QWEN_MAX_REVIEWS_PER_DAY?:string; QWEN_REVIEW_INTERVAL_SECONDS?:string; QWEN_CACHE_MINUTES?:string;
 }
 type Candidate={address:string;symbol:string;name:string;pool:string;dex:string;price:number;liquidity:number;volume:number;change:number;change5:number;buys:number;sells:number;buys5:number;sells5:number;age:number;marketCap:number};
 function marketCapBand(v:number){return v<=0?"unknown":v<100000?"micro":v<1000000?"low":v<10000000?"mid":v<100000000?"high":"large";}
@@ -261,8 +261,13 @@ async function telegramCommand(e:Env, message:any){
   await reply("Unknown command. Send /help for the command list.");
  }catch(err){await reply("Command failed: "+String(err).slice(0,180)).catch(()=>{});}
 }
+async function telegramWebhookSecret(e:Env){
+ const material="kinetik-telegram-webhook-v1:"+String(e.TELEGRAM_ALERT_BOT_TOKEN??"")+":"+String(e.TELEGRAM_ALERT_CHAT_ID??"");
+ const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(material));
+ return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+}
 async function configureTelegramWebhook(e:Env){
- if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID||!e.TELEGRAM_WEBHOOK_SECRET)return;
+ if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID)return;
  if(await setting(e,"telegram_webhook_registered","false")==="true")return;
  const base="https://api.telegram.org/bot"+e.TELEGRAM_ALERT_BOT_TOKEN+"/";
  const commands=[
@@ -279,7 +284,7 @@ async function configureTelegramWebhook(e:Env){
   {command:"paper",description:"Force paper mode"},
   {command:"kill",description:"Emergency stop"}
  ];
- const wr=await fetch(base+"setWebhook",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({url:"https://kinetik.mahoraga6190.workers.dev/telegram/webhook",secret_token:e.TELEGRAM_WEBHOOK_SECRET,allowed_updates:["message"],drop_pending_updates:false})});
+ const wr=await fetch(base+"setWebhook",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({url:"https://kinetik.mahoraga6190.workers.dev/telegram/webhook",secret_token:await telegramWebhookSecret(e),allowed_updates:["message"],drop_pending_updates:false})});
  if(!wr.ok)throw new Error("Telegram setWebhook failed: "+wr.status);
  const wj=await wr.json() as any;if(!wj.ok)throw new Error("Telegram rejected webhook registration: "+String(wj.description??"unknown"));
  const cr=await fetch(base+"setMyCommands",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({commands})});
@@ -289,7 +294,7 @@ async function configureTelegramWebhook(e:Env){
  await set(e,"telegram_commands_registered","true");
 }
 async function handleTelegramWebhook(r:Request,e:Env,ctx:ExecutionContext){
- if(!e.TELEGRAM_WEBHOOK_SECRET||r.headers.get("X-Telegram-Bot-Api-Secret-Token")!==e.TELEGRAM_WEBHOOK_SECRET)return json({error:"Unauthorized"},401);
+ if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRAM_ALERT_CHAT_ID||r.headers.get("X-Telegram-Bot-Api-Secret-Token")!==await telegramWebhookSecret(e))return json({error:"Unauthorized"},401);
  let update:any;try{update=await r.json();}catch{return json({error:"Invalid JSON"},400);}
  ctx.waitUntil(telegramCommand(e,update?.message).catch(err=>notify(e,"KINETIK Telegram command failed: "+String(err).slice(0,160)).catch(()=>{})));
  return json({ok:true});
