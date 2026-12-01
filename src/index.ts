@@ -18,37 +18,36 @@ async function notify(e:Env,t:string){if(!e.TELEGRAM_ALERT_BOT_TOKEN||!e.TELEGRA
 function addr(id:string){return id.includes("_")?id.slice(id.indexOf("_")+1):id;}
 
 async function discoverDexScreener(e:Env):Promise<Candidate[]>{
- const headers={accept:"application/json","user-agent":"KinetikPaperTrader/2.1"};
- const [profilesRes,boostsRes]=await Promise.all([
-  fetch("https://api.dexscreener.com/token-profiles/latest/v1",{headers}),
-  fetch("https://api.dexscreener.com/token-boosts/latest/v1",{headers})
- ]);
- if(!profilesRes.ok)throw new Error("DEX Screener profiles "+profilesRes.status);
- if(!boostsRes.ok)throw new Error("DEX Screener boosts "+boostsRes.status);
- const [profiles,boosts]=await Promise.all([profilesRes.json(),boostsRes.json()]) as any[];
- const addresses=[...new Set([...(Array.isArray(profiles)?profiles:[]),...(Array.isArray(boosts)?boosts:[])]
-  .filter((x:any)=>String(x.chainId).toLowerCase()==="ethereum"&&/^0x[a-fA-F0-9]{40}$/.test(String(x.tokenAddress??"")))
-  .map((x:any)=>String(x.tokenAddress).toLowerCase()))].slice(0,30);
- if(!addresses.length)return [];
- const pairsRes=await fetch("https://api.dexscreener.com/tokens/v1/ethereum/"+addresses.join(","),{headers});
- if(!pairsRes.ok)throw new Error("DEX Screener token pairs "+pairsRes.status);
- const pairs=await pairsRes.json() as any[];
+ const headers={accept:"application/json","user-agent":"KinetikLowCapScanner/3.0"};
+ const terms=["pepe","doge","shib","inu","meme","frog","cat","wojak","mog","floki","degen","pump"];
+ const requests=terms.map(async term=>{
+  const r=await fetch("https://api.dexscreener.com/latest/dex/search?q="+encodeURIComponent(term),{headers});
+  if(!r.ok)throw new Error("DEX Screener search "+term+" "+r.status);
+  const j=await r.json() as any;return Array.isArray(j.pairs)?j.pairs:[];
+ });
+ const settled=await Promise.allSettled(requests);
+ const pairs:any[]=[];
+ for(const x of settled)if(x.status==="fulfilled")pairs.push(...x.value);
+ // Refresh previously vetted low-cap watchlist tokens even when discovery feeds fail.
+ const watched=await e.DB.prepare("SELECT t.address,t.market_cap_usd,t.market_cap_band FROM tokens t WHERE t.market_cap_usd>0 AND t.market_cap_usd<=1000000 ORDER BY t.last_seen_at DESC LIMIT 30").all<any>();
+ const watchAddresses=(watched.results??[]).map((x:any)=>String(x.address).toLowerCase()).filter((x:string)=>/^0x[a-f0-9]{40}$/.test(x));
+ for(let i=0;i<watchAddresses.length;i+=30){
+  const batch=watchAddresses.slice(i,i+30);
+  if(!batch.length)continue;
+  try{const r=await fetch("https://api.dexscreener.com/tokens/v1/ethereum/"+batch.join(","),{headers});if(r.ok){const j=await r.json() as any;pairs.push(...(Array.isArray(j)?j:[]));}}catch{}
+ }
  const now=Date.now(),out=new Map<string,Candidate>();
- for(const p of Array.isArray(pairs)?pairs:[]){
-  if(String(p.chainId).toLowerCase()!=="ethereum")continue;
-  const token=String(p.baseToken?.address??"").toLowerCase();
-  if(!addresses.includes(token))continue;
-  const price=num(p.priceUsd),liquidity=num(p.liquidity?.usd);
-  if(!/^0x[a-f0-9]{40}$/.test(token)||!price||!p.baseToken)continue;
+ for(const p of pairs){
+  if(String(p.chainId).toLowerCase()!=="ethereum"||!p.baseToken)continue;
+  const token=String(p.baseToken.address??"").toLowerCase(),price=num(p.priceUsd),liquidity=num(p.liquidity?.usd);
+  const cap=num(p.marketCap??p.fdv??0);
+  if(!/^0x[a-f0-9]{40}$/.test(token)||!price||!p.pairAddress||cap<=0||cap>1000000)continue;
   const tx=p.txns??{},tx1=tx.h1??{},tx5=tx.m5??{},created=num(p.pairCreatedAt);
-  const c:Candidate={address:token,symbol:String(p.baseToken.symbol??"UNKNOWN").slice(0,24),name:String(p.baseToken.name??"Unknown").slice(0,64),pool:String(p.pairAddress??""),dex:String(p.dexId??"unknown"),price,liquidity,volume:num(p.volume?.h1),change:num(p.priceChange?.h1),change5:num(p.priceChange?.m5),buys:num(tx1.buys),sells:num(tx1.sells),buys5:num(tx5.buys),sells5:num(tx5.sells),age:created?(now-created)/60000:999999,marketCap:num(p.marketCap??p.fdv??0)};
-  if(!c.pool)continue;
+  const c:Candidate={address:token,symbol:String(p.baseToken.symbol??"UNKNOWN").slice(0,24),name:String(p.baseToken.name??"Unknown").slice(0,64),pool:String(p.pairAddress),dex:String(p.dexId??"unknown"),price,liquidity,volume:num(p.volume?.h1),change:num(p.priceChange?.h1),change5:num(p.priceChange?.m5),buys:num(tx1.buys),sells:num(tx1.sells),buys5:num(tx5.buys),sells5:num(tx5.sells),age:created?(now-created)/60000:999999,marketCap:cap};
   const old=out.get(token);if(!old||c.liquidity>old.liquidity)out.set(token,c);
  }
- const candidates=[...out.values()].sort((a,b)=>b.volume-a.volume).slice(0,25);
- return candidates;
+ return [...out.values()].sort((a,b)=>b.volume-a.volume).slice(0,40);
 }
-
 async function discover(e:Env):Promise<Candidate[]>{
  const now=Math.floor(Date.now()/1000);
  const cached=await e.DB.prepare("SELECT payload_json,fetched_at,retry_after,failure_count FROM discovery_cache WHERE id=1").first<any>();
@@ -96,7 +95,9 @@ async function discover(e:Env):Promise<Candidate[]>{
    const old=out.get(token);if(!old||c.liquidity>old.liquidity)out.set(token,c);
   }
   const candidates=[...out.values()].sort((a,b)=>b.volume-a.volume).slice(0,25);
-  try{const mr=await fetch("https://api.dexscreener.com/tokens/v1/ethereum/"+candidates.map(x=>x.address).join(","),{headers:{accept:"application/json","user-agent":"KinetikPaperTrader/2.1"}});if(mr.ok){const mp=await mr.json() as any[],byAddress=new Map(candidates.map(x=>[x.address,x]));for(const pair of Array.isArray(mp)?mp:[]){const token=String(pair.baseToken?.address??"").toLowerCase(),candidate=byAddress.get(token),cap=num(pair.marketCap??pair.fdv);if(candidate&&cap>candidate.marketCap)candidate.marketCap=cap;}}}catch{}
+  try{const mr=await fetch("https://api.dexscreener.com/tokens/v1/ethereum/"+candidates.map(x=>x.address).join(","),{headers});if(mr.ok){const mp=await mr.json() as any[],byAddress=new Map(candidates.map(x=>[x.address,x]));for(const pair of Array.isArray(mp)?mp:[]){const token=String(pair.baseToken?.address??"").toLowerCase(),candidate=byAddress.get(token),cap=num(pair.marketCap??pair.fdv);if(candidate&&cap>candidate.marketCap)candidate.marketCap=cap;}}}catch{}
+  const lowCaps=candidates.filter(c=>c.marketCap>0&&c.marketCap<=1000000);
+  if(cached?.last_error)await notify(e,"KINETIK feed recovered: GeckoTerminal discovery is responding again. Low-cap scanner resumed.").catch(()=>{});
   await e.DB.prepare("INSERT INTO discovery_cache(id,payload_json,fetched_at,retry_after,failure_count,last_error) VALUES(1,?,?,0,0,NULL) ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json,fetched_at=excluded.fetched_at,retry_after=0,failure_count=0,last_error=NULL")
    .bind(JSON.stringify(candidates),now).run();
   return candidates;
