@@ -232,36 +232,72 @@ async function rpcV2PoolPrice(e:Env,address:string,pool:string){
  const result=(quoteUnits/tokenUnits)*quoteUsd;
  return Number.isFinite(result)&&result>0?result:0;
 }
-async function price(e:Env,address:string,pool?:string){
- const errors:string[]=[];
- try{
-  const r=await fetch("https://api.dexscreener.com/token-pairs/v1/ethereum/"+address);
-  if(!r.ok)throw new Error("DEX Screener "+r.status);
-  const pairs=await r.json() as any[];
-  const p=(Array.isArray(pairs)?pairs:[]).filter((x:any)=>x.chainId==="ethereum"&&num(x.liquidity?.usd)>0).sort((a:any,b:any)=>num(b.liquidity?.usd)-num(a.liquidity?.usd))[0];
-  const v=num(p?.priceUsd);if(v>0)return v;
-  errors.push("DEX Screener has no liquid Ethereum pair");
- }catch(err){errors.push(String(err).slice(0,100));}
- try{const v=await rpcV2PoolPrice(e,address,pool??"");if(v>0)return v;errors.push("on-chain V2 pool price unavailable");}catch(err){errors.push(String(err).slice(0,100));}
- if(pool&&/^0x[a-f0-9]{40}$/i.test(pool)){
+async function price(e:Env,address:string,pool?:string,referencePrice=0){
+ const target=String(address||"").toLowerCase(),poolAddress=String(pool||"").toLowerCase();
+ const quotes:{source:string;price:number}[]=[],errors:string[]=[];
+ const add=(source:string,value:number)=>{if(Number.isFinite(value)&&value>0&&!quotes.some(q=>q.source===source))quotes.push({source,price:value});};
+ const validPool=/^0x[a-f0-9]{40}$/.test(poolAddress);
+ // Only accept a DEX Screener quote from the exact pool recorded when the position was opened.
+ if(validPool){
   try{
-   const r=await fetch("https://api.dexpaprika.com/networks/ethereum/pools/"+pool,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
+   const r=await fetch("https://api.dexscreener.com/token-pairs/v1/ethereum/"+target);
+   if(!r.ok)throw new Error("DEX Screener "+r.status);
+   const pairs=await r.json() as any[];
+   const p=(Array.isArray(pairs)?pairs:[]).find((x:any)=>x.chainId==="ethereum"&&String(x.pairAddress??"").toLowerCase()===poolAddress);
+   if(p){
+    const base=String(p.baseToken?.address??"").toLowerCase(),quote=String(p.quoteToken?.address??"").toLowerCase();
+    const baseUsd=num(p.priceUsd),baseInQuote=num(p.priceNative);
+    const value=base===target?baseUsd:quote===target&&baseInQuote>0?baseUsd/baseInQuote:0;
+    if(value>0)add("DEX_SC​REENER",value);
+    else errors.push("DEX Screener exact pool did not contain a usable USD quote for the requested token");
+   }else errors.push("DEX Screener exact pool not found");
+  }catch(err){errors.push(String(err).slice(0,120));}
+ }
+ const loadRpc=async()=>{
+  if(!validPool||quotes.some(q=>q.source==="ETHEREUM_RPC"))return;
+  try{const value=await rpcV2PoolPrice(e,target,poolAddress);if(value>0)add("ETHEREUM_RPC",value);else errors.push("exact-pool on-chain V2 quote unavailable");}
+  catch(err){errors.push(String(err).slice(0,120));}
+ };
+ const loadPaprika=async()=>{
+  if(!validPool||quotes.some(q=>q.source==="DEXPAPRIKA_POOL"))return;
+  try{
+   const r=await fetch("https://api.dexpaprika.com/networks/ethereum/pools/"+poolAddress,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
    if(!r.ok)throw new Error("DexPaprika pool "+r.status);
    const j=await r.json() as any,updated=Date.parse(j.price_time??j.last_updated??"");
-   if(!updated||Date.now()-updated>10*60*1000)throw new Error("DexPaprika pool price is stale");
-   const v=num(j.last_price_usd??j.last_price);if(v>0)return v;
-   throw new Error("DexPaprika pool has no USD price");
-  }catch(err){errors.push(String(err).slice(0,100));}
+   if(!updated||Date.now()-updated>10*60*1000)throw new Error("DexPaprika exact-pool price is stale");
+   const baseId=String(j.base_token_id??j.base_token?.id??j.tokens?.[0]?.id??"");
+   const quoteId=String(j.quote_token_id??j.quote_token?.id??j.tokens?.[1]?.id??"");
+   const base=addr(baseId).toLowerCase(),quote=addr(quoteId).toLowerCase();
+   const last=num(j.last_price),lastUsd=num(j.last_price_usd);
+   const value=base===target?lastUsd:quote===target&&last>0?lastUsd/last:0;
+   if(value>0)add("DEXPAPRIKA_POOL",value);
+   else errors.push("DexPaprika exact pool did not verify the requested token's quote orientation");
+  }catch(err){errors.push(String(err).slice(0,120));}
+ };
+ if(!quotes.length){
+  await loadRpc();
+  await loadPaprika();
+ }else{
+  const ref=num(referencePrice),move=ref>0?Math.abs(quotes[0].price/ref-1):0;
+  if(move>=0.30){
+   await loadRpc();
+   await loadPaprika();
+  }
  }
- try{
-  const r=await fetch("https://api.dexpaprika.com/networks/ethereum/tokens/"+address,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
-  if(!r.ok)throw new Error("DexPaprika token "+r.status);
-  const j=await r.json() as any,updated=Date.parse(j.last_updated??"");
-  if(!updated||Date.now()-updated>10*60*1000)throw new Error("DexPaprika token price is stale");
-  const v=num(j.summary?.price_usd??j.price_usd);if(v>0)return v;
-  throw new Error("DexPaprika token has no USD price");
- }catch(err){errors.push(String(err).slice(0,100));}
- throw new Error(errors.join("; "));
+ if(!quotes.length)throw new Error("No verified exact-pool USD price: "+errors.join("; "));
+ const ref=num(referencePrice),initial=quotes[0];
+ if(ref>0&&Math.abs(initial.price/ref-1)>=0.30){
+  let corroboration:{a:string;b:string;price:number;gap:number}|null=null;
+  for(let i=0;i<quotes.length;i++)for(let j=i+1;j<quotes.length;j++){
+   const a=quotes[i],b=quotes[j],gap=Math.max(a.price,b.price)/Math.min(a.price,b.price)-1;
+   if(a.source!==b.source&&gap<=0.08&&(!corroboration||gap<corroboration.gap)){
+    corroboration={a:a.source,b:b.source,price:(a.price+b.price)/2,gap};
+   }
+  }
+  if(!corroboration)throw new Error("PRICE_MOVE_UNCONFIRMED: exact-pool price moved 30%+ from the last trusted mark without two providers agreeing within 8%");
+  return corroboration.price;
+ }
+ return initial.price;
 }
 async function security(e:Env,c:Candidate){
  const now=Math.floor(Date.now()/1000);
@@ -336,43 +372,53 @@ function scorePullbackBounce(c:Candidate){
 }
 function exit(entry:number,now:number,high:number,opened:number,e:Env){const p=now/entry-1,peak=high/entry-1;if(p<=-val(e.STOP_LOSS_PCT,.12))return"stop_loss";if(p>=val(e.TAKE_PROFIT_PCT,.25))return"take_profit";if(peak>=val(e.TRAILING_ACTIVATION_PCT,.15)&&now<=high*(1-val(e.TRAILING_STOP_PCT,.12)))return"trailing_stop";if(Date.now()/1000-opened>=val(e.MAX_HOLD_MINUTES,120)*60)return"time_stop";return null;}
 async function qwenReview(e:Env,c:Candidate,sec:any,momentum:number){
- if(!e.AI)return {decision:"skipped",approved:true,confidence:0,risk_flags:["ai_unavailable"],reason:"AI binding unavailable; deterministic paper checks remain active"};
- const now=Math.floor(Date.now()/1000),day=new Date().toISOString().slice(0,10),cacheMinutes=val(e.QWEN_CACHE_MINUTES,360);
+ const model=e.QWEN_MODEL??"@cf/google/gemma-4-26b-a4b-it";
+ const fingerprint=JSON.stringify([c.address,c.price,c.liquidity,c.volume,c.change,c.change5,c.buys,c.sells,c.buys5,c.sells5,momentum,sec.ok,sec.reasons??[],sec.top10HolderShare]);
+ if(!e.AI)return {decision:"reject",approved:false,confidence:0,risk_flags:["ai_unavailable"],reason:"Paper reviewer is unavailable; skipping this entry",model,fingerprint};
+ const now=Math.floor(Date.now()/1000),day=new Date().toISOString().slice(0,10),cacheMinutes=val(e.QWEN_CACHE_MINUTES,15);
  const cached=await e.DB.prepare("SELECT decision_json FROM ai_reviews WHERE token_address=? AND reviewed_at>?").bind(c.address,now-cacheMinutes*60).first<any>();
- if(cached?.decision_json){try{return JSON.parse(cached.decision_json);}catch{}}
- const max=Math.max(1,Math.min(10,Math.floor(val(e.QWEN_MAX_REVIEWS_PER_DAY,10))));
- const interval=Math.max(3600,Math.floor(val(e.QWEN_REVIEW_INTERVAL_SECONDS,8640)));
+ if(cached?.decision_json){
+  try{
+   const prior=JSON.parse(cached.decision_json);
+   if(prior?.model===model&&prior?.fingerprint===fingerprint&&!Array.isArray(prior?.risk_flags)||prior?.model===model&&prior?.fingerprint===fingerprint&&!prior.risk_flags.includes("review_error"))return prior;
+  }catch{}
+ }
+ const max=Math.max(1,Math.min(30,Math.floor(val(e.QWEN_MAX_REVIEWS_PER_DAY,30))));
+ const interval=Math.max(120,Math.floor(val(e.QWEN_REVIEW_INTERVAL_SECONDS,120)));
  const reserved=await e.DB.prepare("INSERT INTO qwen_daily_usage(day_utc,calls,last_reviewed_at) VALUES(?,1,?) ON CONFLICT(day_utc) DO UPDATE SET calls=calls+1,last_reviewed_at=excluded.last_reviewed_at WHERE calls<? AND (last_reviewed_at IS NULL OR last_reviewed_at<=?)").bind(day,now,max,now-interval).run();
- if(!Number(reserved.meta.changes??0))return {decision:"skipped",approved:true,confidence:0,risk_flags:["review_quota_or_cooldown"],reason:"Qwen review skipped by configured usage limit; deterministic paper checks remain active"};
- const model=e.QWEN_MODEL??"@cf/qwen/qwen3-30b-a3b-fp8";
+ if(!Number(reserved.meta.changes??0))return {decision:"reject",approved:false,confidence:0,risk_flags:["review_quota_or_cooldown"],reason:"Paper reviewer quota or cooldown reached; skipping this entry",model,fingerprint};
  const prompt={token:c.address,symbol:c.symbol,name:c.name,price_usd:c.price,liquidity_usd:c.liquidity,volume_1h_usd:c.volume,change_1h_pct:c.change,change_5m_pct:c.change5,buys_1h:c.buys,sells_1h:c.sells,buys_5m:c.buys5,sells_5m:c.sells5,age_minutes:Math.round(c.age),momentum_score:momentum,security_ok:sec.ok,security_flags:sec.reasons??[],top10_holder_share:sec.top10HolderShare};
  let decision:any;
  try{
   const result:any=await e.AI.run(model,{messages:[
-   {role:"system",content:"You are a cautious Ethereum meme-token paper-trading risk reviewer. Assess only supplied evidence. Do not invent facts or promise returns. Reject unclear, contradictory, suspicious, weak-liquidity, concentrated-holder, or poor momentum setups. Deterministic security checks remain authoritative. Return ONLY JSON with decision approve/reject, confidence 0..1, risk_flags array, and a short reason. Approve only when evidence is convincingly clean."},
+   {role:"system",content:"You are a cautious Ethereum meme-token paper-trading risk reviewer. Assess only supplied evidence. Do not invent facts or promise returns. Reject unclear, contradictory, suspicious, weak-liquidity, concentrated-holder, overheated, or poor-momentum setups. Deterministic security checks remain authoritative. Return ONLY JSON with decision approve/reject, confidence 0..1, risk_flags array, and a short reason. Approve only when the supplied evidence is convincingly clean and the 1h and 5m directions agree with the entry setup."},
    {role:"user",content:JSON.stringify(prompt)}
-  ],max_tokens:120,temperature:0.1,response_format:{type:"json_object"}} as any);
+  ],temperature:0.1,reasoning_effort:"low",response_format:{type:"json_object"}} as any);
   const raw=String(result?.response??result?.choices?.[0]?.message?.content??"");
-  const match=raw.match(/\{[\s\S]*\}/);if(!match)throw new Error("Qwen returned no JSON");
-  const parsed=JSON.parse(match[0]),confidence=Math.max(0,Math.min(1,num(parsed.confidence))),flags=Array.isArray(parsed.risk_flags)?parsed.risk_flags.map(String).slice(0,8):[];
-  decision={decision:parsed.decision==="approve"?"approve":"reject",approved:parsed.decision==="approve"&&confidence>=0.7&&flags.length===0,confidence,risk_flags:flags,reason:String(parsed.reason??"").slice(0,240),model};
+  const match=raw.match(/\{[\s\S]*\}/);if(!match)throw new Error("Gemma reviewer returned no JSON");
+  const parsed=JSON.parse(match[0]),confidence=Math.max(0,Math.min(1,num(parsed.confidence))),flags=Array.isArray(parsed.risk_flags)?parsed.risk_flags.map(String).slice(0,8):["missing_risk_flags"];
+  decision={decision:parsed.decision==="approve"?"approve":"reject",approved:parsed.decision==="approve"&&confidence>=0.7&&flags.length===0,confidence,risk_flags:flags,reason:String(parsed.reason??"").slice(0,240),model,fingerprint};
   await e.DB.prepare("UPDATE qwen_daily_usage SET input_tokens=input_tokens+?,output_tokens=output_tokens+? WHERE day_utc=?").bind(num(result?.usage?.prompt_tokens??result?.usage?.input_tokens),num(result?.usage?.completion_tokens??result?.usage?.output_tokens),day).run();
- }catch(err){decision={decision:"reject",approved:false,confidence:0,risk_flags:["review_error"],reason:String(err).slice(0,180),model};}
+ }catch(err){decision={decision:"reject",approved:false,confidence:0,risk_flags:["review_error"],reason:String(err).slice(0,180),model,fingerprint};}
  await e.DB.prepare("INSERT INTO ai_reviews(token_address,decision_json,reviewed_at) VALUES(?,?,?) ON CONFLICT(token_address) DO UPDATE SET decision_json=excluded.decision_json,reviewed_at=excluded.reviewed_at").bind(c.address,JSON.stringify(decision),now).run();
  return decision;
 }
 async function record(e:Env,t:any){const now=Math.floor(Date.now()/1000),day=new Date().toISOString().slice(0,10);await e.DB.batch([e.DB.prepare("INSERT INTO trades(mode,token_address,symbol,side,amount_usdc,price_usd,token_quantity,gas_usd,fee_usdc,pnl_usdc,tx_hash,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(t.mode,t.address,t.symbol,t.side,t.amount,t.price,t.qty,t.gas,t.fee,t.pnl??null,t.tx??null,t.reason,now),...(t.side==="sell"?[e.DB.prepare("INSERT INTO daily_stats(day_utc,realized_pnl_usdc,trades_count,updated_at) VALUES(?,?,1,?) ON CONFLICT(day_utc) DO UPDATE SET realized_pnl_usdc=realized_pnl_usdc+excluded.realized_pnl_usdc,trades_count=trades_count+1,updated_at=excluded.updated_at").bind(day,t.pnl,now)]:[])]);}
-async function run(e:Env){const now=Math.floor(Date.now()/1000),run=await e.DB.prepare("INSERT INTO scan_runs(started_at) VALUES(?)").bind(now).run(),id=Number(run.meta.last_row_id);let found=0,checked=0,bought=0,sold=0,errors=0,prequalified=0,securityChecks=0;const errorNotes:string[]=[];const rejected:Record<string,number>={};try{if(await setting(e,"enabled",e.BOT_ENABLED??"true")!=="true")return;const mode=(await setting(e,"mode",e.TRADING_MODE??"paper")) as "paper"|"live",kill=(await setting(e,"kill_switch","true"))==="true"||e.LIVE_KILL_SWITCH!=="false";const positions=await e.DB.prepare("SELECT * FROM positions WHERE status='open'").all<any>();for(const p of positions.results??[]){try{const px=await price(e,p.token_address,p.pool_address),high=Math.max(num(p.highest_price_usd),px);await e.DB.batch([e.DB.prepare("UPDATE positions SET highest_price_usd=? WHERE id=?").bind(high,p.id),e.DB.prepare("INSERT INTO price_snapshots(token_address,price_usd,captured_at) VALUES(?,?,?)").bind(p.token_address,px,now)]);const reason=exit(num(p.entry_price_usd),px,high,num(p.opened_at),e);if(reason){let proceeds=num(p.token_quantity)*px,gas=val(e.PAPER_GAS_USD,2),fee=proceeds*.003,tx=null;if(p.mode==="paper")proceeds=Math.max(0,proceeds-fee-gas);else{const x=await liveSell(e,p.token_address,String(p.token_quantity_raw??""));proceeds=Math.max(0,x.usdcOut-x.gasUsd);gas=x.gasUsd;fee=0;tx=x.tx;}const pnl=proceeds-num(p.cost_usdc);if(p.mode==="paper")await set(e,"paper_balance_usdc",String(Number(await setting(e,"paper_balance_usdc","100"))+proceeds));await e.DB.prepare("UPDATE positions SET status='closed',closed_at=?,exit_price_usd=?,realized_pnl_usdc=?,exit_reason=? WHERE id=?").bind(now,px,pnl,reason,p.id).run();await record(e,{mode:p.mode,address:p.token_address,symbol:p.symbol,side:"sell",amount:proceeds,price:px,qty:p.token_quantity,gas,fee,pnl,tx,reason});await notifyHtml(e,(pnl>=0?"🟢":"🔴")+" <b>KINETIK · "+escapeHtml(String(p.mode).toUpperCase())+" SELL</b>\n━━━━━━━━━━━━━━━━\n🪙 Token: <b>"+escapeHtml(p.symbol)+"</b>\n📌 Exit: "+escapeHtml(reason.replace(/_/g," "))+"\n💵 Exit price: <code>$"+px.toFixed(10)+"</code>\n📈 Realized P/L: <b>"+(pnl>=0?"+":"")+"$"+pnl.toFixed(4)+" USDC</b>\n━━━━━━━━━━━━━━━━");sold++;}}catch(err){errors++;errorNotes.push(String(p.symbol??p.token_address)+": "+String(err).slice(0,160));}}
+async function run(e:Env){const now=Math.floor(Date.now()/1000),run=await e.DB.prepare("INSERT INTO scan_runs(started_at) VALUES(?)").bind(now).run(),id=Number(run.meta.last_row_id);let found=0,checked=0,bought=0,sold=0,errors=0,prequalified=0,securityChecks=0;const errorNotes:string[]=[];const rejected:Record<string,number>={};try{if(await setting(e,"enabled",e.BOT_ENABLED??"true")!=="true")return;const mode=(await setting(e,"mode",e.TRADING_MODE??"paper")) as "paper"|"live",kill=(await setting(e,"kill_switch","true"))==="true"||e.LIVE_KILL_SWITCH!=="false";const positions=await e.DB.prepare("SELECT * FROM positions WHERE status='open'").all<any>();for(const p of positions.results??[]){try{const previousMark=await e.DB.prepare("SELECT price_usd FROM price_snapshots WHERE token_address=? ORDER BY captured_at DESC LIMIT 1").bind(p.token_address).first<any>();const referencePrice=num(previousMark?.price_usd)||num(p.entry_price_usd);const px=await price(e,p.token_address,p.pool_address,referencePrice),high=Math.max(num(p.highest_price_usd),px);await e.DB.batch([e.DB.prepare("UPDATE positions SET highest_price_usd=? WHERE id=?").bind(high,p.id),e.DB.prepare("INSERT INTO price_snapshots(token_address,price_usd,captured_at) VALUES(?,?,?)").bind(p.token_address,px,now)]);const reason=exit(num(p.entry_price_usd),px,high,num(p.opened_at),e);if(reason){let proceeds=num(p.token_quantity)*px,gas=val(e.PAPER_GAS_USD,2),fee=proceeds*.003,tx=null;if(p.mode==="paper")proceeds=Math.max(0,proceeds-fee-gas);else{const x=await liveSell(e,p.token_address,String(p.token_quantity_raw??""));proceeds=Math.max(0,x.usdcOut-x.gasUsd);gas=x.gasUsd;fee=0;tx=x.tx;}const pnl=proceeds-num(p.cost_usdc);if(p.mode==="paper")await set(e,"paper_balance_usdc",String(Number(await setting(e,"paper_balance_usdc","100"))+proceeds));await e.DB.prepare("UPDATE positions SET status='closed',closed_at=?,exit_price_usd=?,realized_pnl_usdc=?,exit_reason=? WHERE id=?").bind(now,px,pnl,reason,p.id).run();await record(e,{mode:p.mode,address:p.token_address,symbol:p.symbol,side:"sell",amount:proceeds,price:px,qty:p.token_quantity,gas,fee,pnl,tx,reason});await notifyHtml(e,(pnl>=0?"🟢":"🔴")+" <b>KINETIK · "+escapeHtml(String(p.mode).toUpperCase())+" SELL</b>\n━━━━━━━━━━━━━━━━\n🪙 Token: <b>"+escapeHtml(p.symbol)+"</b>\n📌 Exit: "+escapeHtml(reason.replace(/_/g," "))+"\n💵 Exit price: <code>$"+px.toFixed(10)+"</code>\n📈 Realized P/L: <b>"+(pnl>=0?"+":"")+"$"+pnl.toFixed(4)+" USDC</b>\n━━━━━━━━━━━━━━━━");sold++;}}catch(err){errors++;errorNotes.push(String(p.symbol??p.token_address)+": "+String(err).slice(0,160));}}
  const open=await e.DB.prepare("SELECT * FROM positions WHERE status='open' AND mode=?").bind(mode).all<any>(),day=new Date().toISOString().slice(0,10),daily=await e.DB.prepare("SELECT realized_pnl_usdc FROM daily_stats WHERE day_utc=?").bind(day).first<any>(),pnl=num(daily?.realized_pnl_usdc);if((open.results?.length??0)>=val(e.MAX_OPEN_POSITIONS,4)||pnl<=-val(e.MAX_DAILY_LOSS_USDC,.30)||(mode==="live"&&(e.LIVE_TRADING_ENABLED!=="true"||kill)))return;
- const candidates=(await discover(e)).filter(c=>c.marketCap>0&&c.marketCap<=1000000);
- found=candidates.length;
-
  const reject=(why:string)=>{rejected[why]=(rejected[why]??0)+1;};
+ const discovered=await discover(e);
+ found=discovered.length;
+ const cacheMeta=await e.DB.prepare("SELECT fetched_at FROM discovery_cache WHERE id=1").first<any>();
+ const discoveryAgeSeconds=Math.floor(Date.now()/1000)-num(cacheMeta?.fetched_at);
+ const discoveryFresh=discoveryAgeSeconds>=0&&discoveryAgeSeconds<=300;
+ const candidates=discoveryFresh?discovered.filter(c=>c.marketCap>0&&c.marketCap<=1000000):[];
+ if(!discoveryFresh)reject("stale_discovery_cache");
  // Rotate the cached universe so a small high-volume subset cannot monopolize evaluation.
  const offset=candidates.length?Math.floor(now/60)%candidates.length:0;
  const ordered=offset?[...candidates.slice(offset),...candidates.slice(0,offset)]:candidates;
  const minLiquidity=val(e.MIN_LIQUIDITY_USD,1500),minVolume=val(e.MIN_VOLUME_1H_USD,100);
- const minScore=val(e.MIN_MOMENTUM_SCORE,30);
+ const minScore=val(e.MIN_MOMENTUM_SCORE,55);
  const minAge=val(e.MIN_TOKEN_AGE_MINUTES,2);
  for(const c of ordered){
   if(securityChecks>=15)break;
@@ -396,22 +442,24 @@ async function run(e:Env){const now=Math.floor(Date.now()/1000),run=await e.DB.p
    const total=c.buys+c.sells,total5=c.buys5+c.sells5;
    const buyRatio=total?c.buys/total:0,buyRatio5=total5?c.buys5/total5:0;
    const momentumEligible=
-    c.change>=-8&&c.change<=300&&c.change5>=-2&&
-    (total5===0||buyRatio5>=.35)&&c.buys>=1&&total>=2&&buyRatio>=.35&&
+    c.change>=0.75&&c.change<=150&&c.change5>=0.25&&c.change5<=20&&
+    total5>=3&&c.buys5>=2&&buyRatio5>=.55&&
+    c.buys>=3&&total>=6&&buyRatio>=.55&&
     momentumScore>=minScore&&sec.ok;
    // A distinct setup: an established drawdown showing a fresh, buy-led 5m rebound.
    const bounceScore=Math.max(0,scorePullbackBounce(c)-sec.penalty);
    const bounceEligible=
-    c.change<=-2.5&&c.change>=-20&&c.change5>=1.0&&
-    c.buys>=2&&total>=4&&buyRatio>=.45&&
-    total5>=2&&buyRatio5>=.50&&bounceScore>=minScore&&sec.ok;
+    c.change<=-2.5&&c.change>=-18&&c.change5>=1.25&&c.change5<=20&&
+    c.buys>=4&&total>=7&&buyRatio>=.55&&
+    total5>=3&&c.buys5>=2&&buyRatio5>=.60&&bounceScore>=minScore&&sec.ok;
    if(!momentumEligible&&!bounceEligible){
     if(!sec.ok)reject("security_rejected");
     else if(c.change<=-2.5&&c.change>=-20)reject("pullback_bounce_setup_not_met");
     else if(momentumScore<minScore)reject("momentum_score_below_minimum");
     else if(c.change< -8||c.change>300)reject("hourly_momentum_outside_range");
-    else if(c.change5< -2)reject("five_minute_momentum_negative");
-    else if(total5>0&&buyRatio5<.35)reject("five_minute_buy_pressure_low");
+    else if(total5<3)reject("five_minute_trade_evidence_missing");
+    else if(c.change5<=0)reject("five_minute_momentum_not_positive");
+    else if(buyRatio5<.55)reject("five_minute_buy_pressure_low");
     else if(c.buys<1||total<2)reject("insufficient_hourly_activity");
     else if(buyRatio<.35)reject("hourly_buy_pressure_low");
     else reject("strategy_setup_not_met");
@@ -422,10 +470,10 @@ async function run(e:Env){const now=Math.floor(Date.now()/1000),run=await e.DB.p
    const selectedScore=momentumEligible?momentumScore:bounceScore;
    if(mode==="paper"){
     const ai=await qwenReview(e,c,sec,selectedScore);
-    if(ai&&!ai.approved)reject("qwen_advisory_reject_ignored");
+    if(!ai?.approved){reject("paper_ai_reviewer_veto");continue;}
    }
    let livePrice=0;
-   try{livePrice=await price(e,c.address,c.pool);}catch{reject("price_source_unavailable");continue;}
+   try{livePrice=await price(e,c.address,c.pool,c.price);}catch(err){reject(String(err).includes("PRICE_MOVE_UNCONFIRMED")?"price_move_unconfirmed":"price_source_unavailable");continue;}
    if(Math.abs(livePrice/c.price-1)>.05){reject("price_moved_over_5_percent");continue;}
    c.price=livePrice;
    const amount=val(e.TRADE_SIZE_USDC,.1),paperGas=val(e.PAPER_GAS_USD,0);
