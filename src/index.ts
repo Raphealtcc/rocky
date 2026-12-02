@@ -236,56 +236,71 @@ async function price(e:Env,address:string,pool?:string,referencePrice=0){
  const target=String(address||"").toLowerCase(),poolAddress=String(pool||"").toLowerCase();
  const quotes:{source:string;price:number}[]=[],errors:string[]=[];
  const add=(source:string,value:number)=>{if(Number.isFinite(value)&&value>0&&!quotes.some(q=>q.source===source))quotes.push({source,price:value});};
- const validPool=/^0x[a-f0-9]{40}$/.test(poolAddress);
- // Only accept a DEX Screener quote from the exact pool recorded when the position was opened.
- if(validPool){
-  try{
-   const r=await fetch("https://api.dexscreener.com/token-pairs/v1/ethereum/"+target);
-   if(!r.ok)throw new Error("DEX Screener "+r.status);
-   const pairs=await r.json() as any[];
-   const p=(Array.isArray(pairs)?pairs:[]).find((x:any)=>x.chainId==="ethereum"&&String(x.pairAddress??"").toLowerCase()===poolAddress);
-   if(p){
-    const base=String(p.baseToken?.address??"").toLowerCase(),quote=String(p.quoteToken?.address??"").toLowerCase();
-    const baseUsd=num(p.priceUsd),baseInQuote=num(p.priceNative);
-    const value=base===target?baseUsd:quote===target&&baseInQuote>0?baseUsd/baseInQuote:0;
-    if(value>0)add("DEXSCREENER",value);
-    else errors.push("DEX Screener exact pool did not contain a usable USD quote for the requested token");
-   }else errors.push("DEX Screener exact pool not found");
-  }catch(err){errors.push(String(err).slice(0,120));}
- }
+ const validPoolAddress=/^0x[a-f0-9]{40}$/.test(poolAddress);
+ const validPoolId=/^0x[a-f0-9]{40,64}$/.test(poolAddress);
+ const dexTokenPrice=(pair:any)=>{
+  const base=String(pair?.baseToken?.address??"").toLowerCase(),quote=String(pair?.quoteToken?.address??"").toLowerCase();
+  const baseUsd=num(pair?.priceUsd),baseInQuote=num(pair?.priceNative);
+  return base===target?baseUsd:quote===target&&baseInQuote>0?baseUsd/baseInQuote:0;
+ };
+ // Prefer the recorded DEX pair when it is an ordinary 20-byte pair address.
+ // GeckoTerminal can also supply a 32-byte v4 pool ID; in that case, use the
+ // most liquid live pair for this token instead of treating the ID as an address.
+ try{
+  const r=await fetch("https://api.dexscreener.com/token-pairs/v1/ethereum/"+target);
+  if(!r.ok)throw new Error("DEX Screener "+r.status);
+  const pairs=await r.json() as any[];
+  const eligible=(Array.isArray(pairs)?pairs:[]).filter((x:any)=>x.chainId==="ethereum"&&
+   (String(x.baseToken?.address??"").toLowerCase()===target||String(x.quoteToken?.address??"").toLowerCase()===target)&&num(x.liquidity?.usd)>0)
+   .sort((a:any,b:any)=>num(b.liquidity?.usd)-num(a.liquidity?.usd));
+  const exact=validPoolAddress?eligible.find((x:any)=>String(x.pairAddress??"").toLowerCase()===poolAddress):null;
+  const selected=exact&&dexTokenPrice(exact)>0?exact:eligible.find((x:any)=>dexTokenPrice(x)>0);
+  if(selected){
+   const value=dexTokenPrice(selected);
+   add(exact===selected?"DEXSCREENER_EXACT_POOL":"DEXSCREENER_TOKEN_MARKET",value);
+  }else errors.push("DEX Screener returned no usable Ethereum pair quote for this token");
+ }catch(err){errors.push(String(err).slice(0,120));}
  const loadRpc=async()=>{
-  if(!validPool||quotes.some(q=>q.source==="ETHEREUM_RPC"))return;
+  if(!validPoolAddress||quotes.some(q=>q.source==="ETHEREUM_RPC"))return;
   try{const value=await rpcV2PoolPrice(e,target,poolAddress);if(value>0)add("ETHEREUM_RPC",value);else errors.push("exact-pool on-chain V2 quote unavailable");}
   catch(err){errors.push(String(err).slice(0,120));}
  };
- const loadPaprika=async()=>{
-  if(!validPool||quotes.some(q=>q.source==="DEXPAPRIKA_POOL"))return;
+ const loadPaprikaPool=async()=>{
+  if(!validPoolId||quotes.some(q=>q.source==="DEXPAPRIKA_POOL"))return;
   try{
    const r=await fetch("https://api.dexpaprika.com/networks/ethereum/pools/"+poolAddress,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
    if(!r.ok)throw new Error("DexPaprika pool "+r.status);
    const j=await r.json() as any,updated=Date.parse(j.price_time??j.last_updated??"");
-   if(!updated||Date.now()-updated>10*60*1000)throw new Error("DexPaprika exact-pool price is stale");
-   const baseId=String(j.base_token_id??j.base_token?.id??j.tokens?.[0]?.id??"");
-   const quoteId=String(j.quote_token_id??j.quote_token?.id??j.tokens?.[1]?.id??"");
-   const base=addr(baseId).toLowerCase(),quote=addr(quoteId).toLowerCase();
+   if(!updated||Date.now()-updated>10*60*1000)throw new Error("DexPaprika pool price is stale");
+   const tokens=Array.isArray(j.tokens)?j.tokens:[];
+   const base=addr(String(tokens[0]?.id??"")).toLowerCase(),quote=addr(String(tokens[1]?.id??"")).toLowerCase();
    const last=num(j.last_price),lastUsd=num(j.last_price_usd);
    const value=base===target?lastUsd:quote===target&&last>0?lastUsd/last:0;
    if(value>0)add("DEXPAPRIKA_POOL",value);
-   else errors.push("DexPaprika exact pool did not verify the requested token's quote orientation");
+   else errors.push("DexPaprika pool did not identify the requested token's price orientation");
   }catch(err){errors.push(String(err).slice(0,120));}
  };
- if(!quotes.length){
+ const loadPaprikaToken=async()=>{
+  if(quotes.some(q=>q.source==="DEXPAPRIKA_TOKEN"))return;
+  try{
+   const r=await fetch("https://api.dexpaprika.com/networks/ethereum/tokens/"+target,{headers:{accept:"application/json","user-agent":"Kinetik/3.1"}});
+   if(!r.ok)throw new Error("DexPaprika token "+r.status);
+   const j=await r.json() as any,updated=Date.parse(j.last_updated??"");
+   if(!updated||Date.now()-updated>10*60*1000)throw new Error("DexPaprika token price is stale");
+   const value=num(j.summary?.price_usd??j.price_usd);
+   if(value>0)add("DEXPAPRIKA_TOKEN",value);
+   else errors.push("DexPaprika token endpoint returned no USD price");
+  }catch(err){errors.push(String(err).slice(0,120));}
+ };
+ const ref=num(referencePrice),first=quotes[0];
+ const largeMove=!!first&&ref>0&&Math.abs(first.price/ref-1)>=0.30;
+ if(!quotes.length||largeMove){
   await loadRpc();
-  await loadPaprika();
- }else{
-  const ref=num(referencePrice),move=ref>0?Math.abs(quotes[0].price/ref-1):0;
-  if(move>=0.30){
-   await loadRpc();
-   await loadPaprika();
-  }
+  await loadPaprikaPool();
+  await loadPaprikaToken();
  }
- if(!quotes.length)throw new Error("No verified exact-pool USD price: "+errors.join("; "));
- const ref=num(referencePrice),initial=quotes[0];
+ if(!quotes.length)throw new Error("No fresh USD market price from DEX Screener, on-chain V2, or DexPaprika: "+errors.join("; "));
+ const initial=quotes[0];
  if(ref>0&&Math.abs(initial.price/ref-1)>=0.30){
   let corroboration:{a:string;b:string;price:number;gap:number}|null=null;
   for(let i=0;i<quotes.length;i++)for(let j=i+1;j<quotes.length;j++){
@@ -294,7 +309,7 @@ async function price(e:Env,address:string,pool?:string,referencePrice=0){
     corroboration={a:a.source,b:b.source,price:(a.price+b.price)/2,gap};
    }
   }
-  if(!corroboration)throw new Error("PRICE_MOVE_UNCONFIRMED: exact-pool price moved 30%+ from the last trusted mark without two providers agreeing within 8%");
+  if(!corroboration)throw new Error("PRICE_MOVE_UNCONFIRMED: token price moved 30%+ from its last trusted mark without two providers agreeing within 8%");
   return corroboration.price;
  }
  return initial.price;
