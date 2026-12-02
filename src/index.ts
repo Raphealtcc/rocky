@@ -248,7 +248,7 @@ async function price(e:Env,address:string,pool?:string,referencePrice=0){
     const base=String(p.baseToken?.address??"").toLowerCase(),quote=String(p.quoteToken?.address??"").toLowerCase();
     const baseUsd=num(p.priceUsd),baseInQuote=num(p.priceNative);
     const value=base===target?baseUsd:quote===target&&baseInQuote>0?baseUsd/baseInQuote:0;
-    if(value>0)add("DEX_SC​REENER",value);
+    if(value>0)add("DEXSCREENER",value);
     else errors.push("DEX Screener exact pool did not contain a usable USD quote for the requested token");
    }else errors.push("DEX Screener exact pool not found");
   }catch(err){errors.push(String(err).slice(0,120));}
@@ -380,7 +380,7 @@ async function qwenReview(e:Env,c:Candidate,sec:any,momentum:number){
  if(cached?.decision_json){
   try{
    const prior=JSON.parse(cached.decision_json);
-   if(prior?.model===model&&prior?.fingerprint===fingerprint&&!Array.isArray(prior?.risk_flags)||prior?.model===model&&prior?.fingerprint===fingerprint&&!prior.risk_flags.includes("review_error"))return prior;
+   if(prior?.model===model&&prior?.fingerprint===fingerprint&&Array.isArray(prior?.risk_flags)&&!prior.risk_flags.includes("review_error"))return prior;
   }catch{}
  }
  const max=Math.max(1,Math.min(30,Math.floor(val(e.QWEN_MAX_REVIEWS_PER_DAY,30))));
@@ -454,14 +454,14 @@ async function run(e:Env){const now=Math.floor(Date.now()/1000),run=await e.DB.p
     total5>=3&&c.buys5>=2&&buyRatio5>=.60&&bounceScore>=minScore&&sec.ok;
    if(!momentumEligible&&!bounceEligible){
     if(!sec.ok)reject("security_rejected");
-    else if(c.change<=-2.5&&c.change>=-20)reject("pullback_bounce_setup_not_met");
+    else if(c.change<=-2.5&&c.change>=-18)reject("pullback_bounce_setup_not_met");
     else if(momentumScore<minScore)reject("momentum_score_below_minimum");
-    else if(c.change< -8||c.change>300)reject("hourly_momentum_outside_range");
-    else if(total5<3)reject("five_minute_trade_evidence_missing");
-    else if(c.change5<=0)reject("five_minute_momentum_not_positive");
+    else if(c.change<0.75||c.change>150)reject("hourly_momentum_not_aligned");
+    else if(c.change5<0.25||c.change5>20)reject("five_minute_momentum_not_aligned");
+    else if(total5<3||c.buys5<2)reject("five_minute_trade_evidence_missing");
     else if(buyRatio5<.55)reject("five_minute_buy_pressure_low");
-    else if(c.buys<1||total<2)reject("insufficient_hourly_activity");
-    else if(buyRatio<.35)reject("hourly_buy_pressure_low");
+    else if(c.buys<3||total<6)reject("insufficient_hourly_activity");
+    else if(buyRatio<.55)reject("hourly_buy_pressure_low");
     else reject("strategy_setup_not_met");
     continue;
    }
